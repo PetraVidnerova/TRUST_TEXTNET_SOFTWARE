@@ -23,7 +23,15 @@ EMBEDDINGS_FILE    = "specter2_embeddings.npy"
 EMBEDDINGS_FT_FILE = "specter2finetuned_embeddings.npy"
 TFIDF_FILE         = "tfidf_embeddings.npy"
 INDEX_FILE         = "specter2_index.csv"
-THESES_FILE     = "ArtCon_theses.csv"
+THESES_FILE       = "ArtCon_theses.csv"
+ZOTERO_FILE       = "ArtCon_from_zotero_abstracts.csv"
+CLAUDE_CLF_FILE   = "claude_classifications.json"
+GEMINI_CLF_FILE   = "gemini_classifications.json"
+# Fable results come as JSONL with a different schema (see load_clf_data).
+FABLE_CLF_FILES   = ["fable_results.jsonl", "claude_results.jsonl"]
+# Display names in the UI; keys match the source names used internally.
+# "claude" is the Opus run — shown as "Opus" to distinguish it from Fable.
+CLF_SOURCE_LABELS = {"claude": "Opus", "gemini": "Gemini", "fable": "Fable"}
 KEYWORDS_FILE   = "ArtCon_keywords.csv"
 CLUSTERS_FILE   = "ArtCon_clusters.csv"
 COUPLING_FILE   = "ArtCon_coupling.npz"
@@ -92,6 +100,92 @@ def load_thesis_data():
     ]
     print(f"  Loaded thesis classifications for {len(rows)} nodes, {len(THESIS_PAIRS)} pairs.")
     return theses_list, node_data
+
+
+def iter_clf_records(source: str, path: str):
+    """Yield (paper_key, thesis_id, classification, reason, pos_label, neg_label)
+    from a classification file. Two formats are supported:
+      * JSON array  (Claude/Gemini): one record per paper × thesis, with
+        paper_key / thesis_id / classification / reason / thesis_positive / thesis_negative
+      * JSONL       (Fable): one line per paper,
+        {"id": key, "theses": {tid: {"output": …, "justification": …}}};
+        thesis labels are not in the file, so they come from theses.py.
+    """
+    if path.endswith(".jsonl"):
+        try:
+            from theses import THESIS_PAIRS
+        except ImportError:
+            THESIS_PAIRS = []
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                rec = json.loads(line)
+                key = rec.get("id") or rec.get("paper_key")
+                for tid, val in (rec.get("theses") or {}).items():
+                    clf = val.get("output") if isinstance(val, dict) else val
+                    if not clf:
+                        continue
+                    pair = (THESIS_PAIRS[int(tid) - 1]
+                            if 0 < int(tid) <= len(THESIS_PAIRS) else None)
+                    yield (key, str(tid), clf,
+                           val.get("justification", "") if isinstance(val, dict) else "",
+                           pair["pro"] if pair else "", pair["con"] if pair else "")
+        return
+
+    with open(path, encoding="utf-8") as f:
+        raw = json.load(f)
+    for r in raw:
+        yield (r["paper_key"], str(r["thesis_id"]), r["classification"],
+               r.get("reason", ""), r["thesis_positive"], r["thesis_negative"])
+
+
+def load_clf_data():
+    """Load LLM (Claude/Gemini/Fable) classification files.
+    Returns (clf_node_data, clf_reasons, thesis_labels, sources) where:
+      clf_node_data:   {str(node_id): {str(thesis_id): {source: classification}}}
+      clf_reasons:     {str(node_id): {str(thesis_id): {source: reason}}}
+      thesis_labels:   {str(thesis_id): {"pos": ..., "neg": ...}}
+      sources:         list of available source names
+
+    Reasons are kept in a separate map so the (much smaller) classification map
+    stays cheap to scan in the node-colouring loop.
+    """
+    candidates = [("claude", CLAUDE_CLF_FILE), ("gemini", GEMINI_CLF_FILE)]
+    candidates += [("fable", p) for p in FABLE_CLF_FILES if os.path.exists(p)][:1]
+    available = {name: path for name, path in candidates if os.path.exists(path)}
+    if not available:
+        print("  No LLM classification files found — clf coloring disabled.")
+        return {}, {}, {}, []
+
+    if not os.path.exists(ZOTERO_FILE):
+        print(f"  {ZOTERO_FILE} not found — cannot map paper_key to node index.")
+        return {}, {}, {}, []
+
+    df_z = pd.read_csv(ZOTERO_FILE, dtype=str).fillna("")
+    key_to_node = {row["Key"]: str(i) for i, row in df_z.iterrows()}
+
+    clf_node_data = {}  # node_id_str -> {thesis_id_str -> {source: classification}}
+    clf_reasons   = {}  # node_id_str -> {thesis_id_str -> {source: reason}}
+    thesis_labels = {}  # thesis_id_str -> {"pos": ..., "neg": ...}
+
+    for source, path in available.items():
+        n_src = 0
+        for key, tid, clf, reason, pos, neg in iter_clf_records(source, path):
+            nid = key_to_node.get(key)
+            if nid is None:
+                continue
+            clf_node_data.setdefault(nid, {}).setdefault(tid, {})[source] = clf
+            if reason:
+                clf_reasons.setdefault(nid, {}).setdefault(tid, {})[source] = reason
+            n_src += 1
+            if tid not in thesis_labels and pos:
+                thesis_labels[tid] = {"pos": pos, "neg": neg}
+        print(f"    {source}: {n_src} classifications from {path}")
+
+    print(f"  LLM clf data: {len(clf_node_data)} nodes, sources: {list(available)}")
+    return clf_node_data, clf_reasons, thesis_labels, list(available.keys())
 
 
 def cluster_to_color(cid: int) -> str:
@@ -219,8 +313,8 @@ def build_coupling_edges():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--threshold", type=float, default=0.96,
-                        help="Minimum cosine similarity for similarity edges (default: 0.96)")
+    parser.add_argument("--threshold", type=float, default=0.93,
+                        help="Minimum cosine similarity for similarity edges (default: 0.93)")
     parser.add_argument("--output", default="graph.html",
                         help="Output HTML file (default: graph.html)")
     args = parser.parse_args()
@@ -229,6 +323,7 @@ def main():
     embeddings = np.load(EMBEDDINGS_FILE).astype(np.float32)
     index = pd.read_csv(INDEX_FILE).fillna("")
     theses_list, thesis_node_data = load_thesis_data()
+    clf_node_data, clf_reasons, clf_thesis_labels, clf_sources = load_clf_data()
     cluster_data = load_cluster_data()
 
     sim_edges            = build_similarity_edges(embeddings, SIM_PRECOMPUTE_MIN)
@@ -348,6 +443,22 @@ def main():
     orig_colors = {i: year_to_color(str(row.get("year", "")))
                    for i, row in index.iterrows()}
     orig_colors_js = json.dumps(orig_colors)
+
+    # LLM classification data for JS
+    clf_node_data_js    = json.dumps(clf_node_data, ensure_ascii=False)
+    clf_reasons_js      = json.dumps(clf_reasons, ensure_ascii=False)
+    clf_thesis_labels_js = json.dumps(clf_thesis_labels, ensure_ascii=False)
+    clf_sources_js      = json.dumps(clf_sources)
+    clf_source_labels_js = json.dumps({s: CLF_SOURCE_LABELS.get(s, s.title())
+                                       for s in clf_sources})
+    # One <option> / <th> per available LLM source — the set is data-driven.
+    clf_source_options = "\n        ".join(
+        f'<option value="{s}">{CLF_SOURCE_LABELS.get(s, s.title())}</option>'
+        for s in clf_sources)
+    clf_header_cells = "\n              ".join(
+        '<th style="color:#404080;font-size:0.72rem;font-weight:normal;text-align:center;'
+        f'padding:2px 5px;border-bottom:1px solid #1a1c2a">{CLF_SOURCE_LABELS.get(s, s.title())}</th>'
+        for s in clf_sources)
 
     # Cluster data for JS: {method_key: {nodes: {id: cid}, palette: {cid: color}, label: str}}
     cluster_js = json.dumps({
@@ -563,6 +674,16 @@ def main():
         display: inline-block; padding: 1px 8px; border-radius: 10px;
         font-size: 0.72rem; color: #fff;
       }}
+      .pp-badge-click {{ cursor: pointer; }}
+      .pp-badge-click:hover {{ box-shadow: 0 0 0 2px rgba(150,150,255,0.55); }}
+      #paper-panel-body tr.pp-reason td {{
+        color: #9a9ac8; font-size: 0.74rem; line-height: 1.55; text-align: left;
+        background: #10121e; padding: 7px 9px; width: auto;
+      }}
+      .pp-reason-src {{
+        display: block; color: #6060b8; font-size: 0.66rem;
+        text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 3px;
+      }}
       #paper-panel-link {{
         display: block; margin: 16px 0 4px;
         padding: 7px 14px; border-radius: 6px; text-align: center;
@@ -591,6 +712,19 @@ def main():
       </div>
       <div id="paper-panel-body">
         <div class="pp-meta" id="paper-panel-meta"></div>
+        <div class="pp-section-label">Classifications (LLM)</div>
+        <div style="color:#3c3c72;font-size:0.68rem;margin:-2px 0 5px">
+          click a badge for the model's justification
+        </div>
+        <table id="paper-panel-clf">
+          <thead>
+            <tr>
+              <th style="color:#404080;font-size:0.72rem;font-weight:normal;text-align:left;padding:2px 5px;border-bottom:1px solid #1a1c2a">Thesis</th>
+              {clf_header_cells}
+            </tr>
+          </thead>
+          <tbody id="paper-panel-clf-body"></tbody>
+        </table>
         <div class="pp-section-label">Cluster assignments</div>
         <table id="paper-panel-clusters"></table>
         <a id="paper-panel-link" href="#" target="_blank">Open full paper page →</a>
@@ -603,15 +737,19 @@ def main():
         <option value="">— year (default) —</option>
       </select>
 
-      <label style="margin-top:6px">Highlight by thesis</label>
-      <select id="thesis-select">
+      <label style="margin-top:6px">Colour by classification</label>
+      <select id="clf-source-select">
         <option value="">— none —</option>
+        {clf_source_options}
+      </select>
+      <select id="clf-thesis-select" style="display:none">
+        <option value="">— select thesis —</option>
       </select>
 
-      <div id="thesis-legend">
-        <div><span class="leg-dot" style="background:#44dd88"></span><span id="leg-supports">Supports</span></div>
-        <div><span class="leg-dot" style="background:#ff4455"></span><span id="leg-opposes">Opposes</span></div>
-        <div><span class="leg-dot" style="background:#333348"></span>Neutral / no abstract</div>
+      <div id="clf-legend" style="display:none">
+        <div><span class="leg-dot" style="background:#44dd88"></span><span id="clf-leg-pos">Positive</span></div>
+        <div><span class="leg-dot" style="background:#ff4455"></span><span id="clf-leg-neg">Negative</span></div>
+        <div><span class="leg-dot" style="background:#333348"></span>Neutral / not classified</div>
       </div>
       <div id="cluster-legend"></div>
 
@@ -629,6 +767,36 @@ def main():
       const ORIG_COLORS       = {orig_colors_js};
       const CLUSTER_DATA      = {cluster_js};  // method_key → {{label, nodes, palette}}
 
+      const CLF_NODE_DATA     = {clf_node_data_js};   // node_id → {{thesis_id → {{source → clf}}}}
+      const CLF_REASONS       = {clf_reasons_js};     // node_id → {{thesis_id → {{source → reason}}}}
+      const CLF_THESIS_LABELS = {clf_thesis_labels_js}; // thesis_id → {{pos, neg}}
+      const CLF_SOURCES       = {clf_sources_js};       // e.g. ["claude","gemini","fable"]
+      const CLF_SOURCE_LABELS = {clf_source_labels_js};
+
+      const CLF_COLOR = {{
+        "positive": {{ background: "#44dd88", border: "#22bb66" }},
+        "negative": {{ background: "#ff4455", border: "#cc2233" }},
+        "neutral":  {{ background: "#333348", border: "#444460" }},
+      }};
+
+      // Populate clf thesis dropdown
+      const clfSourceSel = document.getElementById("clf-source-select");
+      const clfThesisSel = document.getElementById("clf-thesis-select");
+      Object.keys(CLF_THESIS_LABELS).sort((a,b) => Number(a)-Number(b)).forEach(tid => {{
+        const labels = CLF_THESIS_LABELS[tid];
+        const opt = document.createElement("option");
+        opt.value = tid;
+        const shortPos = labels.pos.length > 50 ? labels.pos.slice(0,50) + "…" : labels.pos;
+        opt.textContent = `T${{tid}}: ${{shortPos}}`;
+        clfThesisSel.appendChild(opt);
+      }});
+
+      // Hide clf-source-select if no clf data available
+      if (CLF_SOURCES.length === 0) {{
+        clfSourceSel.style.display = "none";
+        clfSourceSel.previousElementSibling.style.display = "none"; // label
+      }}
+
       // Populate colour-by dropdown with cluster options
       const colorSel = document.getElementById("color-select");
       Object.entries(CLUSTER_DATA).forEach(([key, val]) => {{
@@ -638,30 +806,11 @@ def main():
         colorSel.appendChild(opt);
       }});
 
-      // Populate thesis dropdown
-      const thesisSel = document.getElementById("thesis-select");
-      THESES_META.forEach(p => {{
-        const grp = document.createElement("optgroup");
-        grp.label = p.pro;
-        const opt = document.createElement("option");
-        opt.value = p.key;
-        opt.textContent = p.pro + " / " + p.con;
-        grp.appendChild(opt);
-        thesisSel.appendChild(grp);
-      }});
-
       const STANCE_COLOR = {{
         "supports": {{ background: "#44dd88", border: "#22bb66" }},
         "opposes":  {{ background: "#ff4455", border: "#cc2233" }},
         "neutral":  {{ background: "#333348", border: "#444460" }},
       }};
-
-      function updateThesisLegend(key) {{
-        const pair = THESES_META.find(p => p.key === key);
-        if (!pair) return;
-        document.getElementById("leg-supports").textContent = pair.pro;
-        document.getElementById("leg-opposes").textContent  = pair.con;
-      }}
 
       // ── Colour-by selector ──
       let currentColorMode = "";   // "" = year, "__cluster__" = cluster
@@ -669,7 +818,9 @@ def main():
       document.getElementById("color-select").addEventListener("change", function() {{
         currentColorMode = this.value;
         const isCluster = currentColorMode && CLUSTER_DATA[currentColorMode];
-        document.getElementById("cluster-legend").style.display = isCluster ? "block" : "none";
+        const clfActive = !!(clfSourceSel.value && clfThesisSel.value);
+        document.getElementById("cluster-legend").style.display =
+          (isCluster && !clfActive) ? "block" : "none";
         if (isCluster) buildClusterLegend(currentColorMode);
         applyColors();
       }});
@@ -693,15 +844,15 @@ def main():
 
       function applyColors() {{
         if (!window.visNodes) return;
-        const thesisKey = document.getElementById("thesis-select").value;
+        const clfSource = clfSourceSel.value;
+        const clfThesis = clfThesisSel.value;
         const updates = [];
         window.visNodes.forEach(n => {{
           const sid = String(n.id);
-          if (thesisKey) {{
-            const info   = THESIS_NODE_DATA[sid]?.[thesisKey];
-            const stance = info?.stance || "neutral";
-            const color  = STANCE_COLOR[stance] || STANCE_COLOR["neutral"];
-            const size   = stance !== "neutral" ? 16 : 8;
+          if (clfSource && clfThesis) {{
+            const clf   = CLF_NODE_DATA[sid]?.[clfThesis]?.[clfSource] || "neutral";
+            const color = CLF_COLOR[clf] || CLF_COLOR["neutral"];
+            const size  = clf !== "neutral" ? 16 : 8;
             updates.push({{ id: n.id, color, size }});
           }} else if (currentColorMode && CLUSTER_DATA[currentColorMode]) {{
             const cd    = CLUSTER_DATA[currentColorMode];
@@ -885,16 +1036,45 @@ def main():
 
       buildThrButtons();
 
-      // ── Thesis selector ──
-      thesisSel.addEventListener("change", function() {{
-        const key = this.value;
-        document.getElementById("thesis-legend").style.display = key ? "block" : "none";
-        document.getElementById("cluster-legend").style.display = key ? "none" : (currentColorMode && CLUSTER_DATA[currentColorMode] ? "block" : "none");
-        if (key) updateThesisLegend(key);
+      // ── Classification selectors ──
+      clfSourceSel.addEventListener("change", function() {{
+        const source = this.value;
+        clfThesisSel.style.display = source ? "" : "none";
+        if (!source) {{
+          clfThesisSel.value = "";
+          document.getElementById("clf-legend").style.display = "none";
+        }}
+        applyColors();
+      }});
+
+      clfThesisSel.addEventListener("change", function() {{
+        const source = clfSourceSel.value;
+        const tid    = this.value;
+        const show   = !!(source && tid);
+        document.getElementById("clf-legend").style.display = show ? "block" : "none";
+        document.getElementById("cluster-legend").style.display =
+          show ? "none" : (currentColorMode && CLUSTER_DATA[currentColorMode] ? "block" : "none");
+        if (show) {{
+          const labels = CLF_THESIS_LABELS[tid];
+          if (labels) {{
+            document.getElementById("clf-leg-pos").textContent = labels.pos;
+            document.getElementById("clf-leg-neg").textContent = labels.neg;
+          }}
+        }}
         applyColors();
       }});
 
       // ── Paper detail panel ──
+      function escapeHtml(s) {{
+        return String(s).replace(/[&<>"]/g, c =>
+          ({{"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}})[c]);
+      }}
+
+      function toggleReason(id) {{
+        const row = document.getElementById(id);
+        if (row) row.hidden = !row.hidden;
+      }}
+
       function showPaperPanel(nodeId) {{
         const meta = NODE_META[String(nodeId)];
         if (!meta) return;
@@ -906,6 +1086,36 @@ def main():
           (meta.authors ? `<div>${{meta.authors}}</div>` : "") +
           (meta.year    ? `<div>Year: ${{meta.year}}</div>` : "") +
           (doi          ? `<div>DOI: <a href="https://doi.org/${{doi}}" target="_blank">${{doi}}</a></div>` : "");
+
+        // Classification table (one column per LLM source, per thesis).
+        // Badges with a justification are clickable and expand a reason row.
+        let clfRows = "";
+        const nodeReasons = CLF_REASONS[String(nodeId)] || {{}};
+        Object.keys(CLF_THESIS_LABELS).sort((a,b) => Number(a)-Number(b)).forEach(tid => {{
+          const labels   = CLF_THESIS_LABELS[tid];
+          const nodeClf  = CLF_NODE_DATA[String(nodeId)]?.[tid] || {{}};
+          let reasonRows = "";
+          const cells = CLF_SOURCES.map(src => {{
+            const clf = nodeClf[src] || "—";
+            const bg  = CLF_COLOR[clf]?.background || "#222233";
+            const reason = (nodeReasons[tid] || {{}})[src];
+            if (!reason) {{
+              return `<td style="text-align:center"><span class="pp-badge" style="background:${{bg}}">${{clf}}</span></td>`;
+            }}
+            const rid = `pp-reason-${{tid}}-${{src}}`;
+            reasonRows += `<tr id="${{rid}}" class="pp-reason" hidden><td colspan="${{CLF_SOURCES.length + 1}}">`
+              + `<span class="pp-reason-src">${{CLF_SOURCE_LABELS[src] || src}} · T${{tid}} ${{clf}}</span>`
+              + `${{escapeHtml(reason)}}</td></tr>`;
+            return `<td style="text-align:center"><span class="pp-badge pp-badge-click" `
+              + `style="background:${{bg}}" onclick="toggleReason('${{rid}}')" `
+              + `title="Click to show the model's justification">${{clf}}</span></td>`;
+          }}).join("");
+          const posShort = labels.pos.length > 40 ? labels.pos.slice(0,40) + "…" : labels.pos;
+          clfRows += `<tr title="${{labels.pos}} / ${{labels.neg}}">
+            <td style="font-size:0.75rem;color:#8080b0">T${{tid}}: ${{posShort}}</td>${{cells}}
+          </tr>` + reasonRows;
+        }});
+        document.getElementById("paper-panel-clf-body").innerHTML = clfRows;
 
         let rows = "";
         Object.entries(CLUSTER_DATA).forEach(([key, data]) => {{

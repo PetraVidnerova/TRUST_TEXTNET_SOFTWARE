@@ -1,10 +1,11 @@
 """
-Convert ArtCon_from_zotero.csv to ArtCon.csv.
-Maps Zotero export columns to the project's canonical field names.
+Convert ArtCon_from_zotero_abstracts.csv to ArtCon.csv.
+Maps Zotero export columns (with abstracts backfilled by fetch_abstracts.py)
+to the project's canonical field names.
 """
 import csv
 
-ZOTERO_IN = 'ArtCon_from_zotero.csv'
+ZOTERO_IN = 'ArtCon_from_zotero_abstracts.csv'
 CSV_OUT   = 'ArtCon.csv'
 
 FIELDS = ['authors', 'year', 'title', 'journal', 'volume', 'issue', 'pages', 'doi', 'url', 'abstract']

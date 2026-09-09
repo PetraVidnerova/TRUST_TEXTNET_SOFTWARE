@@ -20,6 +20,7 @@ Usage:
 """
 import argparse
 import json
+import os
 import numpy as np
 import pandas as pd
 from bertopic import BERTopic
@@ -74,7 +75,8 @@ def main():
     print("Loading data…")
     print(f"  Embeddings: {emb_file}")
     embeddings = np.load(emb_file)
-    df = pd.read_csv(THESES_FILE).fillna("")
+    abs_file = THESES_FILE if os.path.exists(THESES_FILE) else "ArtCon.csv"
+    df = pd.read_csv(abs_file).fillna("")
     docs = [str(r) if str(r).strip() else "" for r in df["abstract"]]
     print(f"  {len(docs)} documents, {sum(1 for d in docs if not d.strip())} without abstract")
 

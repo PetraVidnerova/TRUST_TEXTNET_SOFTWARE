@@ -28,7 +28,7 @@
         header p {
             margin-top: 0.5rem;
             font-size: 0.9rem;
-            color: #8080a0;
+            color: #b8b8dc;
             max-width: 820px;
             line-height: 1.6;
         }
@@ -41,7 +41,7 @@
             background: #11131d;
             border-bottom: 1px solid #2a2a3a;
             font-size: 0.8rem;
-            color: #7070a0;
+            color: #a8a8d0;
         }
 
         .feature {
@@ -67,7 +67,7 @@
             font-size: 0.75rem;
             text-transform: uppercase;
             letter-spacing: 0.09em;
-            color: #404070;
+            color: #8080b8;
             display: flex;
             align-items: center;
             gap: 10px;
@@ -79,7 +79,7 @@
             border-radius: 10px;
             padding: 1px 9px;
             font-size: 0.72rem;
-            color: #5050a0;
+            color: #9090d0;
             letter-spacing: 0;
             text-transform: none;
         }
@@ -98,19 +98,6 @@
             display: block;
         }
 
-        /* ── Timeline iframe ── */
-        .timeline-container {
-            width: 100%;
-            border-top: 1px solid #2a2a3a;
-        }
-
-        .timeline-container iframe {
-            width: 100%;
-            height: 1300px;
-            border: none;
-            display: block;
-        }
-
         /* ── Clustering methods legend ── */
         .methods-bar {
             display: flex;
@@ -121,11 +108,11 @@
             background: #0c0e18;
             border-bottom: 1px solid #1e2030;
             font-size: 0.78rem;
-            color: #6060a0;
+            color: #a0a0d0;
         }
 
         .methods-bar .label {
-            color: #404070;
+            color: #8080b8;
             font-size: 0.72rem;
             text-transform: uppercase;
             letter-spacing: 0.07em;
@@ -137,13 +124,65 @@
             border-radius: 10px;
             background: #161828;
             border: 1px solid #2a2a3a;
-            color: #7878a8;
+            color: #a8a8d8;
             font-size: 0.75rem;
         }
 
         .method-tag.ft {
-            border-color: #3a3a6a;
-            color: #8888c0;
+            border-color: #4a4a8a;
+            color: #b8b8f0;
+        }
+
+        /* ── Methods explainer ── */
+        .methods-doc {
+            padding: 1.6rem 3rem 2rem;
+            background: #0c0e18;
+            border-bottom: 1px solid #2a2a3a;
+        }
+
+        .methods-doc .group-title {
+            font-size: 0.72rem;
+            text-transform: uppercase;
+            letter-spacing: 0.09em;
+            color: #9090d8;
+            margin: 1.4rem 0 0.7rem;
+        }
+
+        .methods-doc .group-title:first-child { margin-top: 0; }
+
+        .method-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+            gap: 12px;
+        }
+
+        .method-card {
+            background: #11131d;
+            border: 1px solid #1e2030;
+            border-left: 2px solid #3a3a6a;
+            border-radius: 6px;
+            padding: 12px 16px;
+        }
+
+        .method-card.ft { border-left-color: #6060c0; }
+
+        .method-card h4 {
+            font-size: 0.86rem;
+            font-weight: 600;
+            color: #e8e8f8;
+            margin-bottom: 5px;
+        }
+
+        .method-card h4 .tech {
+            font-size: 0.72rem;
+            font-weight: 400;
+            color: #9898c8;
+        }
+
+        .method-card p {
+            font-size: 0.82rem;
+            line-height: 1.55;
+            color: #c8c8e0;
         }
     </style>
 </head>
@@ -182,20 +221,133 @@
         <span class="method-tag ft">BERTopic fine-tuned</span>
     </div>
 
+    <div class="methods-doc">
+
+        <div class="group-title">Paper representations</div>
+        <div class="method-grid">
+            <div class="method-card">
+                <h4>SPECTER2 embeddings <span class="tech">768-dim transformer vectors</span></h4>
+                <p>
+                    Each paper's title and abstract are encoded with SPECTER2, a
+                    scientific-document transformer, into a 768-dimensional vector.
+                    Papers with similar content land close together in this space —
+                    this is the primary representation behind the graph layout and
+                    most clusterings.
+                </p>
+            </div>
+            <div class="method-card ft">
+                <h4>Fine-tuned SPECTER2 <span class="tech">coupling-adapted embeddings</span></h4>
+                <p>
+                    A LoRA adapter re-trains SPECTER2 using bibliographic coupling
+                    (how many references two papers share) as a supervision signal.
+                    The resulting embeddings pull together papers that cite the same
+                    literature, blending textual and citation-based similarity.
+                </p>
+            </div>
+            <div class="method-card">
+                <h4>TF-IDF vectors <span class="tech">lexical baseline</span></h4>
+                <p>
+                    A classic bag-of-words representation weighting terms by how
+                    distinctive they are to a paper. Purely lexical (shared wording
+                    rather than meaning), it serves as a baseline against the neural
+                    embeddings. Its cosine similarities are far smaller, so it uses a
+                    much lower edge threshold.
+                </p>
+            </div>
+            <div class="method-card">
+                <h4>Keyphrases <span class="tech">KBIR token classification</span></h4>
+                <p>
+                    A keyphrase-extraction model (KBIR, trained on scientific
+                    abstracts) pulls the salient terms from each abstract. These power
+                    the keyword co-occurrence graph and a keyword-based clustering.
+                </p>
+            </div>
+            <div class="method-card">
+                <h4>Thesis stance vectors <span class="tech">5-dim zero-shot NLI</span></h4>
+                <p>
+                    Each abstract is scored against five philosophical thesis pairs
+                    (current possibility, future possibility, functionalism,
+                    computational functionalism, and the necessity of biology) with a
+                    zero-shot NLI model. For each thesis the paper is labelled
+                    <em>supports</em>, <em>opposes</em>, or <em>neutral</em> with a
+                    confidence — yielding a 5-dimensional stance profile used for node
+                    colouring and the timeline below.
+                </p>
+            </div>
+        </div>
+
+        <div class="group-title">Graph edges</div>
+        <div class="method-grid">
+            <div class="method-card">
+                <h4>Similarity edges <span class="tech">cosine on SPECTER2</span></h4>
+                <p>
+                    Two papers are linked when the cosine similarity of their
+                    (original or fine-tuned) embeddings exceeds a threshold. These
+                    semantic edges define the default graph and drive its layout.
+                </p>
+            </div>
+            <div class="method-card">
+                <h4>Keyword edges <span class="tech">shared keyphrases</span></h4>
+                <p>
+                    Two papers are linked when they share at least a chosen number of
+                    extracted keyphrases. This produces a lexical, topic-driven graph
+                    that is independent of the embedding space.
+                </p>
+            </div>
+            <div class="method-card">
+                <h4>Coupling edges <span class="tech">shared references</span></h4>
+                <p>
+                    Bibliographic-coupling edges link papers by the number of
+                    references they cite in common (from OpenAlex). Strong coupling
+                    indicates papers drawing on the same intellectual sources.
+                </p>
+            </div>
+        </div>
+
+        <div class="group-title">Clustering &amp; topic models</div>
+        <div class="method-grid">
+            <div class="method-card">
+                <h4>UMAP + HDBSCAN <span class="tech">density clustering</span></h4>
+                <p>
+                    Vectors are reduced with UMAP and then clustered with HDBSCAN,
+                    which finds dense groups and leaves outliers as noise (no fixed
+                    cluster count). Run separately over embeddings, keywords, and
+                    stance vectors.
+                </p>
+            </div>
+            <div class="method-card">
+                <h4>Louvain communities <span class="tech">graph partitioning</span></h4>
+                <p>
+                    Community detection run directly on the similarity graph. It
+                    maximises modularity and assigns every paper to a community (no
+                    noise label), so clusters reflect the graph's link structure
+                    rather than the raw vector space.
+                </p>
+            </div>
+            <div class="method-card">
+                <h4>BERTopic <span class="tech">embeddings + c-TF-IDF</span></h4>
+                <p>
+                    Clusters the embeddings (UMAP → HDBSCAN internally) and then
+                    derives a human-readable label per topic with c-TF-IDF over the
+                    abstracts, naming each cluster by its most distinctive terms.
+                </p>
+            </div>
+        </div>
+
+        <p style="font-size:0.78rem; color:#a0a0c8; margin-top:1.4rem; line-height:1.55;">
+            Tags marked <span class="method-tag ft" style="font-size:0.72rem;">fine-tuned</span>
+            above use the coupling-adapted embeddings instead of the original SPECTER2 vectors.
+            Use the controls inside the graph to switch representation, edge type, and clustering.
+        </p>
+
+    </div>
+
     <div class="section-header">
         Semantic graph <span class="count">graph.html</span>
     </div>
 
     <div class="graph-container">
         <iframe src="graph.html" title="Document similarity graph"></iframe>
-    </div>
-
-    <div class="section-header">
-        Thesis timeline <span class="count">timeline.html</span>
-    </div>
-
-    <div class="timeline-container">
-        <iframe src="timeline.html" title="Thesis timelines"></iframe>
     </div>
 
 </body>

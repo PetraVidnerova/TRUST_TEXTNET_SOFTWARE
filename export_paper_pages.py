@@ -10,10 +10,21 @@ import os
 import pandas as pd
 
 CLUSTERS_FILE        = "ArtCon_clusters.csv"
+ARTCON_FILE          = "ArtCon.csv"
 THESES_FILE          = "ArtCon_theses.csv"
 TOPIC_LABELS_FILE    = "topic_labels.json"
 TOPIC_LABELS_FT_FILE = "topic_labels_ft.json"
+ZOTERO_FILE          = "ArtCon_from_zotero_abstracts.csv"
+CLAUDE_CLF_FILE      = "claude_classifications.json"
+GEMINI_CLF_FILE      = "gemini_classifications.json"
+# Fable results come as JSONL with a different schema (see load_clf_data).
+FABLE_CLF_FILES      = ["fable_results.jsonl", "claude_results.jsonl"]
+# Display names in the UI; keys match the source names used internally.
+# "claude" is the Opus run — shown as "Opus" to distinguish it from Fable.
+CLF_SOURCE_LABELS    = {"claude": "Opus", "gemini": "Gemini", "fable": "Fable"}
 OUTPUT_DIR           = "papers"
+
+CLF_THESIS_IDS = ["1", "2", "3", "4", "5"]
 
 CLUSTER_COLS = [
     ("cluster_embeddings",           "Embeddings (HDBSCAN)"),
@@ -91,7 +102,58 @@ PAGE_CSS = """
       border: 1px solid transparent;
     }
     .noise { background: #333345 !important; color: #8888aa !important; }
+    .clf-table td:first-child { color: #6060a0; width: 46%; }
+    .clf-table td:not(:first-child) { text-align: center; }
+    .clf-table td[title] { cursor: help; }
+    .clf-table thead th {
+      color: #4a4a90; font-size: 0.72rem; font-weight: normal;
+      text-transform: uppercase; letter-spacing: 0.05em;
+      text-align: center; padding: 4px 8px;
+      border-bottom: 1px solid #16182a;
+    }
+    .clf-table thead th:first-child { text-align: left; }
+    /* Clickable badge → expands the model's justification underneath. */
+    .clf-badge-click { cursor: pointer; }
+    .clf-badge-click:hover { box-shadow: 0 0 0 2px rgba(150,150,255,0.5); }
+    .clf-table tr.clf-reason td {
+      color: #9a9ac8; font-size: 0.82rem; line-height: 1.65;
+      text-align: left; width: auto;
+      background: #12141f; padding: 9px 12px;
+    }
+    .clf-reason-src {
+      display: block; color: #6060b8; font-size: 0.68rem;
+      text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 3px;
+    }
+    .clf-hint {
+      color: #43436f; font-size: 0.76rem; margin: -4px 0 10px;
+      display: flex; align-items: baseline; gap: 10px;
+    }
+    .clf-hint button {
+      background: none; border: 1px solid #2a2c48; border-radius: 4px;
+      color: #6f6fb0; font: inherit; font-size: 0.74rem;
+      padding: 1px 8px; cursor: pointer;
+    }
+    .clf-hint button:hover { border-color: #4a4c80; color: #a0a0e0; }
 """
+
+PAGE_JS = """
+    function toggleReason(id) {
+      const row = document.getElementById(id);
+      if (row) row.hidden = !row.hidden;
+    }
+    function toggleAllReasons(btn) {
+      const show = btn.dataset.open !== "1";
+      document.querySelectorAll("tr.clf-reason").forEach(r => { r.hidden = !show; });
+      btn.dataset.open = show ? "1" : "0";
+      btn.textContent = show ? "hide all" : "show all";
+    }
+"""
+
+
+def esc(text: str) -> str:
+    """Escape for use in HTML text and in double-quoted attributes."""
+    return (str(text).replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace('"', "&quot;"))
 
 
 def cluster_to_color(cid: int) -> str:
@@ -102,12 +164,89 @@ def cluster_to_color(cid: int) -> str:
     return f"#{int(r*255):02x}{int(g*255):02x}{int(b*255):02x}"
 
 
-def build_page(i: int, row, thesis_row, n_total: int, cluster_labels: dict) -> str:
+CLF_BADGE_STYLE = {
+    "positive": "background:#44dd88;border-color:#22bb66",
+    "negative": "background:#ff4455;border-color:#cc2233",
+    "neutral":  "background:#333348;border-color:#444460",
+}
+
+
+def iter_clf_records(path: str):
+    """Yield (paper_key, thesis_id, classification, reason, pos_label, neg_label).
+    Two formats are supported:
+      * JSON array (Claude/Gemini): one record per paper × thesis, with
+        paper_key / thesis_id / classification / reason / thesis_positive / thesis_negative
+      * JSONL (Fable): one line per paper, {"id": key, "theses": {tid: {"output", "justification"}}};
+        thesis labels are not in the file, so they come from theses.py.
+    """
+    if path.endswith(".jsonl"):
+        try:
+            from theses import THESIS_PAIRS
+        except ImportError:
+            THESIS_PAIRS = []
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                rec = json.loads(line)
+                key = rec.get("id") or rec.get("paper_key")
+                for tid, val in (rec.get("theses") or {}).items():
+                    clf = val.get("output") if isinstance(val, dict) else val
+                    if not clf:
+                        continue
+                    reason = val.get("justification", "") if isinstance(val, dict) else ""
+                    pair = (THESIS_PAIRS[int(tid) - 1]
+                            if 0 < int(tid) <= len(THESIS_PAIRS) else None)
+                    yield (key, str(tid), clf, reason,
+                           pair["pro"] if pair else "", pair["con"] if pair else "")
+        return
+
+    with open(path, encoding="utf-8") as f:
+        raw = json.load(f)
+    for r in raw:
+        yield (r["paper_key"], str(r["thesis_id"]), r["classification"],
+               r.get("reason", ""), r["thesis_positive"], r["thesis_negative"])
+
+
+def load_clf_data():
+    """Return (clf_by_node, thesis_labels, sources) from LLM classification files.
+    clf_by_node:   {node_index: {thesis_id_str: {source: (classification, reason)}}}
+    thesis_labels: {thesis_id_str: {"pos": ..., "neg": ...}}
+    sources:       list of available source names
+    """
+    candidates = [("claude", CLAUDE_CLF_FILE), ("gemini", GEMINI_CLF_FILE)]
+    candidates += [("fable", p) for p in FABLE_CLF_FILES if os.path.exists(p)][:1]
+    available = {n: p for n, p in candidates if os.path.exists(p)}
+    if not available or not os.path.exists(ZOTERO_FILE):
+        return {}, {}, []
+
+    df_z = pd.read_csv(ZOTERO_FILE, dtype=str).fillna("")
+    key_to_node = {row["Key"]: i for i, row in df_z.iterrows()}
+
+    clf_by_node = {}
+    thesis_labels = {}
+    for source, path in available.items():
+        for key, tid, clf, reason, pos, neg in iter_clf_records(path):
+            nid = key_to_node.get(key)
+            if nid is None:
+                continue
+            clf_by_node.setdefault(nid, {}).setdefault(tid, {})[source] = (clf, reason)
+            if tid not in thesis_labels and pos:
+                thesis_labels[tid] = {"pos": pos, "neg": neg}
+    return clf_by_node, thesis_labels, list(available.keys())
+
+
+def build_page(i: int, row, thesis_row, n_total: int, cluster_labels: dict,
+               clf_row: dict, thesis_labels: dict, clf_sources: list) -> str:
     title    = str(row.get("title", "")   or "").strip() or f"Paper {i}"
     authors  = str(row.get("authors", "") or "").strip()
     year     = str(row.get("year", "")    or "").strip()
     doi      = str(row.get("doi", "")     or "").strip()
-    abstract = str((thesis_row or {}).get("abstract", "") or "").strip()
+    # Abstract: prefer ArtCon.csv (abstract col), fall back to theses row
+    abstract = str(row.get("abstract", "") or "").strip()
+    if not abstract:
+        abstract = str((thesis_row or {}).get("abstract", "") or "").strip()
 
     # ── cluster table ──
     c_rows = []
@@ -134,6 +273,42 @@ def build_page(i: int, row, thesis_row, n_total: int, cluster_labels: dict) -> s
             f'<td><span class="{badge_cls}" style="background:{color}">{cid_label}</span></td></tr>'
         )
     clusters_html = "\n".join(c_rows) if c_rows else '<tr><td colspan="2">No cluster data</td></tr>'
+
+    # ── LLM classification table (one column per source) ──
+    clf_rows = []
+    n_cols = 1 + len(clf_sources)
+    for tid in sorted(thesis_labels.keys(), key=int):
+        labels  = thesis_labels[tid]
+        per_src = clf_row.get(tid, {})
+        cells   = ""
+        reason_rows = ""
+        for src in clf_sources:
+            clf, reason = per_src.get(src, ("—", ""))
+            style = CLF_BADGE_STYLE.get(clf, "background:#222233")
+            if reason:
+                # Badge toggles a full-width row with the model's justification.
+                rid = f"reason-{tid}-{src}"
+                cells += (f'<td><span class="stance-badge clf-badge-click" '
+                          f'style="{style};color:#fff" '
+                          f'onclick="toggleReason(\'{rid}\')" '
+                          f'title="Click to show the justification">{clf}</span></td>')
+                reason_rows += (
+                    f'<tr id="{rid}" class="clf-reason" hidden>'
+                    f'<td colspan="{n_cols}">'
+                    f'<span class="clf-reason-src">'
+                    f'{CLF_SOURCE_LABELS.get(src, src.title())} · T{tid} → {clf}</span>'
+                    f'{esc(reason)}</td></tr>')
+            else:
+                cells += (f'<td><span class="stance-badge" style="{style};color:#fff">'
+                          f'{clf}</span></td>')
+        pos_esc = esc(labels["pos"])
+        neg_esc = esc(labels["neg"])
+        clf_rows.append(
+            f'<tr title="{pos_esc} / {neg_esc}"><td>T{tid}: {pos_esc}</td>{cells}</tr>'
+            + reason_rows
+        )
+    clf_html = "\n".join(clf_rows) if clf_rows else ""
+    clf_head = "".join(f"<th>{CLF_SOURCE_LABELS.get(s, s.title())}</th>" for s in clf_sources)
 
     # ── stance table ──
     s_rows = []
@@ -198,12 +373,23 @@ def build_page(i: int, row, thesis_row, n_total: int, cluster_labels: dict) -> s
       <h2>Cluster assignments</h2>
       <table>{clusters_html}</table>
     </section>
-
-    <section>
-      <h2>Thesis stances</h2>
+    {f'''<section>
+      <h2>Classifications (LLM)</h2>
+      <div class="clf-hint">
+        <span>Click a badge to read the model's justification.</span>
+        <button data-open="0" onclick="toggleAllReasons(this)">show all</button>
+      </div>
+      <table class="clf-table">
+        <thead><tr><th>Thesis</th>{clf_head}</tr></thead>
+        <tbody>{clf_html}</tbody>
+      </table>
+    </section>''' if clf_html else ''}
+    {f'''<section>
+      <h2>Thesis stances (NLI)</h2>
       <table>{stances_html}</table>
-    </section>
+    </section>''' if s_rows else ''}
   </main>
+  <script>{PAGE_JS}</script>
 </body>
 </html>"""
 
@@ -211,7 +397,14 @@ def build_page(i: int, row, thesis_row, n_total: int, cluster_labels: dict) -> s
 def main():
     print("Loading data…")
     df = pd.read_csv(CLUSTERS_FILE)
+    # Merge abstract from ArtCon.csv (the cluster file lacks it)
+    if os.path.exists(ARTCON_FILE):
+        df_base = pd.read_csv(ARTCON_FILE, dtype=str).fillna("")
+        if "abstract" in df_base.columns and len(df_base) == len(df):
+            df["abstract"] = df_base["abstract"].values
     df_theses = pd.read_csv(THESES_FILE).fillna("") if os.path.exists(THESES_FILE) else None
+    clf_by_node, thesis_labels, clf_sources = load_clf_data()
+    print(f"  LLM clf data: {len(clf_by_node)} nodes, sources: {clf_sources}")
 
     # Load topic labels for cluster badge text
     cluster_labels: dict[str, dict] = {}
@@ -227,7 +420,9 @@ def main():
     for i, row in df.iterrows():
         thesis_row = (df_theses.iloc[i].to_dict()
                       if df_theses is not None and i < len(df_theses) else None)
-        html = build_page(i, row, thesis_row, n, cluster_labels)
+        clf_row = clf_by_node.get(i, {})
+        html = build_page(i, row, thesis_row, n, cluster_labels, clf_row,
+                          thesis_labels, clf_sources)
         with open(os.path.join(OUTPUT_DIR, f"{i}.html"), "w", encoding="utf-8") as f:
             f.write(html)
 

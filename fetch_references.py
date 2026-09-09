@@ -8,38 +8,59 @@ Usage:
     uv run python3 fetch_references.py
 """
 import csv
+import os
 import time
 import requests
 import pandas as pd
 from tqdm import tqdm
 
-with open("openalex_api_key.txt") as f:
-    API_KEY = f.read().strip()
+# API key is optional — OpenAlex's polite pool only needs a mailto contact.
+try:
+    with open("openalex_api_key.txt") as f:
+        API_KEY = f.read().strip()
+except FileNotFoundError:
+    API_KEY = None
 
 EMAIL   = "petra@cs.cas.cz"
 BASE    = "https://api.openalex.org"
-HEADERS = {"User-Agent": f"ArtConBot/1.0 (mailto:{EMAIL})"}
+HEADERS = {"User-Agent": f"AbstractFetcher/1.0 (mailto:{EMAIL})"}
 
 INPUT   = "ArtCon_clusters.csv"
 OUTPUT  = "ArtCon_references.csv"
 
 DELAY   = 0.1   # seconds between requests (polite pool allows ~10 req/s)
+MAX_RETRIES = 6
 
 
 def fetch_references(openalex_id: str) -> list[str]:
-    """Return list of referenced OpenAlex work IDs, or [] on failure."""
-    # Extract just the work ID (W1234567) from the full URL
+    """Return list of referenced OpenAlex work IDs, or [] on failure.
+
+    Retries with backoff on rate-limit (429) and transient 5xx/network errors,
+    honouring Retry-After. Always sends mailto (polite pool) + api_key if present.
+    """
     work_id = openalex_id.rstrip("/").split("/")[-1]
     url = f"{BASE}/works/{work_id}"
-    try:
-        r = requests.get(url, headers=HEADERS,
-                         params={"select": "id,referenced_works", "api_key": API_KEY},
-                         timeout=15)
+    params = {"select": "id,referenced_works", "mailto": EMAIL}
+    if API_KEY:
+        params["api_key"] = API_KEY
+
+    delay = 1.0
+    for _ in range(MAX_RETRIES):
+        try:
+            r = requests.get(url, headers=HEADERS, params=params, timeout=15)
+        except requests.RequestException:
+            time.sleep(delay)
+            delay = min(delay * 2, 30)
+            continue
         if r.status_code == 200:
             return r.json().get("referenced_works") or []
-        return []
-    except Exception:
-        return []
+        if r.status_code in (429, 500, 502, 503, 504):
+            wait = float(r.headers.get("Retry-After", delay))
+            time.sleep(min(wait, 30))
+            delay = min(delay * 2, 30)
+            continue
+        return []   # non-retryable (e.g. 404)
+    return []
 
 
 def main():
@@ -56,7 +77,14 @@ def main():
     except FileNotFoundError:
         pass
 
+    def flush(rows):
+        """Atomically write progress so an interrupted run can resume."""
+        tmp = OUTPUT + ".tmp"
+        pd.DataFrame(rows).to_csv(tmp, index=False)
+        os.replace(tmp, OUTPUT)
+
     rows = []
+    fetched = 0
     for _, row in tqdm(has_id.iterrows(), total=len(has_id)):
         oid = row["openalex_id"]
         if oid in done:
@@ -64,10 +92,13 @@ def main():
             continue
         refs = fetch_references(oid)
         rows.append({"openalex_id": oid, "references": "|".join(refs)})
+        fetched += 1
+        if fetched % 25 == 0:          # periodic checkpoint for resume safety
+            flush(rows)
         time.sleep(DELAY)
 
+    flush(rows)
     out = pd.DataFrame(rows)
-    out.to_csv(OUTPUT, index=False)
     n_with_refs = (out["references"].str.len() > 0).sum()
     total_refs  = out["references"].str.count(r"\|").add(1).where(out["references"] != "", 0).sum()
     print(f"\nWritten {OUTPUT}")
