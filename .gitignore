@@ -1,0 +1,10 @@
+*~
+*.txt
+*.tex
+*.png
+*.csv
+*.npz
+*.npy
+corpus.resolved.json
+__pycache__/
+.pytest_cache/

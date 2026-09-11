@@ -3,9 +3,13 @@ Generate a standalone HTML graph using pyvis (vis.js).
 Embed in any webpage with:
     <iframe src="graph.html" width="100%" height="800px" frameborder="0"></iframe>
 
+Every input path, the output filename, the per-paper-page directory and the
+per-space thresholds come from the corpus configuration (see corpus_config.py).
+
 Usage:
     uv run python3 export_html.py
     uv run python3 export_html.py --threshold 0.75 --output my_graph.html
+    uv run python3 export_html.py --config other_corpus.toml
 """
 import argparse
 import colorsys
@@ -19,36 +23,42 @@ from sklearn.metrics.pairwise import cosine_similarity
 from pyvis.network import Network
 from tqdm import tqdm
 
-EMBEDDINGS_FILE    = "specter2_embeddings.npy"
-EMBEDDINGS_FT_FILE = "specter2finetuned_embeddings.npy"
-TFIDF_FILE         = "tfidf_embeddings.npy"
-INDEX_FILE         = "specter2_index.csv"
-THESES_FILE       = "ArtCon_theses.csv"
-ZOTERO_FILE       = "ArtCon_from_zotero_abstracts.csv"
-CLAUDE_CLF_FILE   = "claude_classifications.json"
-GEMINI_CLF_FILE   = "gemini_classifications.json"
-# Fable results come as JSONL with a different schema (see load_clf_data).
-FABLE_CLF_FILES   = ["fable_results.jsonl", "claude_results.jsonl"]
-# Display names in the UI; keys match the source names used internally.
-# "claude" is the Opus run — shown as "Opus" to distinguish it from Fable.
-CLF_SOURCE_LABELS = {"claude": "Opus", "gemini": "Gemini", "fable": "Fable"}
-KEYWORDS_FILE   = "ArtCon_keywords.csv"
-CLUSTERS_FILE   = "ArtCon_clusters.csv"
-COUPLING_FILE   = "ArtCon_coupling.npz"
-TOPIC_LABELS_FILE       = "topic_labels.json"
-TOPIC_LABELS_FT_FILE    = "topic_labels_ft.json"
-TOPIC_LABELS_TFIDF_FILE = "topic_labels_tfidf.json"
-YEAR_MIN, YEAR_MAX = 1987, 2025
-MIN_SHARED_KW      = 2     # default selected value for keyword edges
-MIN_SHARED_REFS    = 3     # default selected value for coupling edges
-SIM_PRECOMPUTE_MIN = 0.92  # lower bound for pre-computing sim edges
+import corpus_config
+
+CFG = corpus_config.load_or_exit()
+
+EMBEDDINGS_FILE    = CFG.artifact("semantic_embeddings")
+EMBEDDINGS_FT_FILE = CFG.artifact("finetuned_embeddings")
+TFIDF_FILE         = CFG.artifact("lexical_embeddings")
+INDEX_FILE         = CFG.artifact("index")
+THESES_FILE        = CFG.artifact("annotations")
+SOURCE_KEY_FILE    = CFG.artifact("source_with_abstracts")
+KEYWORDS_FILE      = CFG.artifact("keywords")
+CLUSTERS_FILE      = CFG.artifact("clusters")
+COUPLING_FILE      = CFG.artifact("coupling_npz")
+TOPIC_LABELS_FILE       = CFG.artifact("topic_labels")
+TOPIC_LABELS_FT_FILE    = CFG.artifact("topic_labels_ft")
+TOPIC_LABELS_TFIDF_FILE = CFG.artifact("topic_labels_lexical")
+# Directory of per-paper pages, as linked from the graph (export_paper_pages.py
+# writes them there — one configuration key, so the two cannot disagree).
+PAPER_PAGES_DIR = CFG.artifact("paper_pages_dir")
+GRAPH_HTML      = CFG.artifact("graph_html")
+# Column of the source export carrying the key external classifications join on.
+# May be None when the field mapping declares no stable key.
+SOURCE_KEY_COLUMN = CFG.optional_field("key")
+
+YEAR_MIN = int(CFG.get("viewer.year_min", 1987))
+YEAR_MAX = int(CFG.get("viewer.year_max", 2025))
+MIN_SHARED_KW   = int(CFG.get("viewer.min_shared_keywords", 2))  # default for keyword edges
+MIN_SHARED_REFS = int(CFG.get("viewer.min_shared_refs", 3))      # default for coupling edges
+SIM_PRECOMPUTE_MIN = float(CFG.get("spaces.semantic.viewer_min", 0.92))
 # TF-IDF cosines are far smaller than SPECTER2's, so this mode has its own scale.
-TFIDF_PRECOMPUTE_MIN = 0.08
-TFIDF_DEFAULT_THR    = 0.12
-SIM_STEPS   = [0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98]
-TFIDF_STEPS = [0.08, 0.10, 0.12, 0.15, 0.20]
-KW_STEPS    = [1, 2, 3]
-CP_STEPS    = [2, 3, 5, 10]
+TFIDF_PRECOMPUTE_MIN = float(CFG.get("spaces.lexical.viewer_min", 0.08))
+TFIDF_DEFAULT_THR    = float(CFG.get("spaces.lexical.viewer_default", 0.12))
+SIM_STEPS   = list(CFG.get("spaces.semantic.viewer_steps", []))
+TFIDF_STEPS = list(CFG.get("spaces.lexical.viewer_steps", []))
+KW_STEPS    = list(CFG.get("viewer.keyword_steps", []))
+CP_STEPS    = list(CFG.get("viewer.coupling_steps", []))
 
 
 def year_to_color(year_str: str) -> str:
@@ -72,7 +82,7 @@ def slugify(text: str) -> str:
 def load_thesis_data():
     """Load thesis pair classifications. Returns (pairs_list, node_data_dict) or ([], {})."""
     if not os.path.exists(THESES_FILE):
-        print("  No ArtCon_theses.csv found — thesis selector will be disabled.")
+        print(f"  No {THESES_FILE} found — thesis selector will be disabled.")
         return [], {}
 
     try:
@@ -152,19 +162,27 @@ def load_clf_data():
     Reasons are kept in a separate map so the (much smaller) classification map
     stays cheap to scan in the node-colouring loop.
     """
-    candidates = [("claude", CLAUDE_CLF_FILE), ("gemini", GEMINI_CLF_FILE)]
-    candidates += [("fable", p) for p in FABLE_CLF_FILES if os.path.exists(p)][:1]
-    available = {name: path for name, path in candidates if os.path.exists(path)}
+    sources = CFG.annotation_sources()
+    available = {src["name"]: src["path"] for src in sources}
     if not available:
         print("  No LLM classification files found — clf coloring disabled.")
         return {}, {}, {}, []
 
-    if not os.path.exists(ZOTERO_FILE):
-        print(f"  {ZOTERO_FILE} not found — cannot map paper_key to node index.")
+    if not SOURCE_KEY_COLUMN:
+        print("  Field mapping declares no key column — clf coloring disabled.")
         return {}, {}, {}, []
 
-    df_z = pd.read_csv(ZOTERO_FILE, dtype=str).fillna("")
-    key_to_node = {row["Key"]: str(i) for i, row in df_z.iterrows()}
+    if not os.path.exists(SOURCE_KEY_FILE):
+        print(f"  {SOURCE_KEY_FILE} not found — cannot map paper_key to node index.")
+        return {}, {}, {}, []
+
+    df_z = pd.read_csv(SOURCE_KEY_FILE, dtype=str).fillna("")
+    if SOURCE_KEY_COLUMN not in df_z.columns:
+        print(f"  {SOURCE_KEY_FILE} has no {SOURCE_KEY_COLUMN!r} column — "
+              "cannot map paper_key to node index.")
+        return {}, {}, {}, []
+
+    key_to_node = {row[SOURCE_KEY_COLUMN]: str(i) for i, row in df_z.iterrows()}
 
     clf_node_data = {}  # node_id_str -> {thesis_id_str -> {source: classification}}
     clf_reasons   = {}  # node_id_str -> {thesis_id_str -> {source: reason}}
@@ -201,7 +219,7 @@ def cluster_to_color(cid: int) -> str:
 def load_cluster_data():
     """Return dict of {method: (node_clusters, palette)} or {}."""
     if not os.path.exists(CLUSTERS_FILE):
-        print("  No ArtCon_clusters.csv found — cluster colouring will be disabled.")
+        print(f"  No {CLUSTERS_FILE} found — cluster colouring will be disabled.")
         return {}
     df = pd.read_csv(CLUSTERS_FILE)
     # Load BERTopic labels if available
@@ -312,12 +330,20 @@ def build_coupling_edges():
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--threshold", type=float, default=0.93,
-                        help="Minimum cosine similarity for similarity edges (default: 0.93)")
-    parser.add_argument("--output", default="graph.html",
-                        help="Output HTML file (default: graph.html)")
+    parser = argparse.ArgumentParser(description=__doc__)
+    corpus_config.add_config_argument(parser)
+    default_threshold = float(CFG.get("spaces.semantic.viewer_default", 0.93))
+    parser.add_argument("--threshold", type=float, default=default_threshold,
+                        help="Minimum cosine similarity for similarity edges "
+                             f"(default: {default_threshold})")
+    parser.add_argument("--output", default=GRAPH_HTML,
+                        help=f"Output HTML file (default: {GRAPH_HTML})")
     args = parser.parse_args()
+
+    # Relative href from the graph page to a paper page, e.g. "papers/".
+    paper_pages_href = (os.path.relpath(PAPER_PAGES_DIR,
+                                        os.path.dirname(os.path.abspath(args.output)))
+                        .replace(os.sep, "/") + "/")
 
     print("Loading data…")
     embeddings = np.load(EMBEDDINGS_FILE).astype(np.float32)
@@ -336,7 +362,7 @@ def main():
         embeddings_ft = np.load(EMBEDDINGS_FT_FILE).astype(np.float32)
         sim_edges_ft = build_similarity_edges(embeddings_ft, SIM_PRECOMPUTE_MIN)
     else:
-        print("  specter2finetuned_embeddings.npy not found — FT edges disabled.")
+        print(f"  {EMBEDDINGS_FT_FILE} not found — FT edges disabled.")
 
     tfidf_edges = []
     if os.path.exists(TFIDF_FILE):
@@ -344,7 +370,7 @@ def main():
         embeddings_tfidf = np.load(TFIDF_FILE).astype(np.float32)
         tfidf_edges = build_similarity_edges(embeddings_tfidf, TFIDF_PRECOMPUTE_MIN)
     else:
-        print("  tfidf_embeddings.npy not found — TF-IDF edges disabled.")
+        print(f"  {TFIDF_FILE} not found — TF-IDF edges disabled.")
 
     print("Building graph…")
     net = Network(
@@ -449,15 +475,16 @@ def main():
     clf_reasons_js      = json.dumps(clf_reasons, ensure_ascii=False)
     clf_thesis_labels_js = json.dumps(clf_thesis_labels, ensure_ascii=False)
     clf_sources_js      = json.dumps(clf_sources)
-    clf_source_labels_js = json.dumps({s: CLF_SOURCE_LABELS.get(s, s.title())
+    clf_source_labels = {src["name"]: src["label"] for src in CFG.annotation_sources()}
+    clf_source_labels_js = json.dumps({s: clf_source_labels.get(s, s.title())
                                        for s in clf_sources})
     # One <option> / <th> per available LLM source — the set is data-driven.
     clf_source_options = "\n        ".join(
-        f'<option value="{s}">{CLF_SOURCE_LABELS.get(s, s.title())}</option>'
+        f'<option value="{s}">{clf_source_labels.get(s, s.title())}</option>'
         for s in clf_sources)
     clf_header_cells = "\n              ".join(
         '<th style="color:#404080;font-size:0.72rem;font-weight:normal;text-align:center;'
-        f'padding:2px 5px;border-bottom:1px solid #1a1c2a">{CLF_SOURCE_LABELS.get(s, s.title())}</th>'
+        f'padding:2px 5px;border-bottom:1px solid #1a1c2a">{clf_source_labels.get(s, s.title())}</th>'
         for s in clf_sources)
 
     # Cluster data for JS: {method_key: {nodes: {id: cid}, palette: {cid: color}, label: str}}
@@ -1135,7 +1162,7 @@ def main():
         }});
         document.getElementById("paper-panel-clusters").innerHTML = rows;
 
-        document.getElementById("paper-panel-link").href = `papers/${{nodeId}}.html`;
+        document.getElementById("paper-panel-link").href = `{paper_pages_href}${{nodeId}}.html`;
         document.getElementById("paper-panel").classList.add("open");
       }}
 
@@ -1180,9 +1207,14 @@ def main():
     html = html.replace("</body>", injection + "</body>")
 
     print(f"Writing {args.output}…")
+    CFG.ensure_output_dir()
     with open(args.output, "w", encoding="utf-8") as f:
         f.write(html)
     print(f"Done → {args.output}")
+    try:
+        print(f"Resolved configuration recorded in {CFG.record_resolved()}")
+    except OSError as exc:                      # never fail an export over this
+        print(f"  (could not record resolved configuration: {exc})")
     print("\nEmbed in your webpage with:")
     print(f'  <iframe src="{args.output}" width="100%" height="800px" frameborder="0"></iframe>')
 

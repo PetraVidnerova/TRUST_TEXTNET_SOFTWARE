@@ -1,19 +1,32 @@
 """
-Extract keyphrases from abstracts using:
-  ml6team/keyphrase-extraction-kbir-inspec
-  (token classification, trained on scientific abstracts)
+Extract keyphrases from abstracts using a token-classification model
+(default: ml6team/keyphrase-extraction-kbir-inspec, trained on scientific
+abstracts).  The model, batch size and confidence floor come from
+[keyphrases] in the corpus configuration.
 
-Output: ArtCon_keywords.csv — original CSV + 'keywords' column (semicolon-separated)
+Output: the configured "keywords" artifact — the input CSV plus a 'keywords'
+column (semicolon-separated).
+
+Usage:
+    uv run python3 extract_keywords.py
+    uv run python3 extract_keywords.py --config other_corpus.toml
 """
+import argparse
 import csv
 import torch
 from tqdm import tqdm
 from transformers import pipeline
 
-INPUT   = "ArtCon_openalex.csv"
-OUTPUT  = "ArtCon_keywords.csv"
-MODEL   = "ml6team/keyphrase-extraction-kbir-inspec"
-BATCH   = 16
+import corpus_config
+
+CFG = corpus_config.load_or_exit()
+
+INPUT     = CFG.artifact("openalex")    # falls back to the canonical CSV
+FALLBACK  = CFG.artifact("canonical")
+OUTPUT    = CFG.artifact("keywords")
+MODEL     = str(CFG.get("keyphrases.model"))
+BATCH     = int(CFG.get("keyphrases.batch_size", 16))
+MIN_SCORE = float(CFG.get("keyphrases.min_score", 0.5))
 
 
 def load_pipeline():
@@ -38,7 +51,7 @@ def extract_keywords(pipe, text: str) -> list[str]:
     keywords = []
     for r in results:
         kw = r["word"].strip().lower()
-        if kw and r["score"] >= 0.5 and kw not in seen:
+        if kw and r["score"] >= MIN_SCORE and kw not in seen:
             seen.add(kw)
             keywords.append(kw)
     return keywords
@@ -46,7 +59,12 @@ def extract_keywords(pipe, text: str) -> list[str]:
 
 def main():
     import os
-    path = INPUT if os.path.exists(INPUT) else "ArtCon.csv"
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    corpus_config.add_config_argument(parser)
+    parser.parse_args()
+
+    path = INPUT if os.path.exists(INPUT) else FALLBACK
     print(f"Loading entries from {path}…")
     with open(path, encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
@@ -68,6 +86,7 @@ def main():
         all_keywords[i:i + len(batch)] = results
 
     # Write output
+    CFG.ensure_output_dir()
     fieldnames = list(rows[0].keys()) + ["keywords"]
     with open(OUTPUT, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)

@@ -3,25 +3,35 @@ Compute bibliographic coupling matrix from fetched OpenAlex references.
 
 Bibliographic coupling score(i, j) = number of references shared by papers i and j.
 
-Output:
-    ArtCon_coupling.npz   — sparse coupling matrix (696×696, scipy CSR)
-    ArtCon_coupling.csv   — non-zero pairs: idx_i, idx_j, score  (for inspection)
+Output (paths from the corpus configuration):
+    "coupling_npz"  — sparse coupling matrix (N×N, scipy CSR)
+    "coupling_csv"  — non-zero pairs: idx_i, idx_j, score  (for inspection)
 
 Usage:
     uv run python3 compute_coupling.py
+    uv run python3 compute_coupling.py --config other_corpus.toml
 """
+import argparse
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 from collections import defaultdict
 
-REFERENCES_FILE = "ArtCon_references.csv"
-CLUSTERS_FILE   = "ArtCon_clusters.csv"
-OUTPUT_NPZ      = "ArtCon_coupling.npz"
-OUTPUT_CSV      = "ArtCon_coupling.csv"
+import corpus_config
+
+CFG = corpus_config.load_or_exit()
+
+REFERENCES_FILE = CFG.artifact("references")
+CLUSTERS_FILE   = CFG.artifact("clusters")
+OUTPUT_NPZ      = CFG.artifact("coupling_npz")
+OUTPUT_CSV      = CFG.artifact("coupling_csv")
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    corpus_config.add_config_argument(parser)
+    parser.parse_args()
+
     # Load paper index (row position → openalex_id)
     papers = pd.read_csv(CLUSTERS_FILE).fillna("")
     n = len(papers)
@@ -76,6 +86,7 @@ def main():
         data += [s, s]
     mat = sp.csr_matrix((data, (rows, cols)), shape=(n, n))
 
+    CFG.ensure_output_dir()
     sp.save_npz(OUTPUT_NPZ, mat)
     print(f"\nWritten {OUTPUT_NPZ}  (shape {mat.shape}, {len(coupling)} unique pairs)")
 

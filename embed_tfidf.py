@@ -1,18 +1,23 @@
 """
-Generate TF-IDF embeddings for each entry in ArtCon.csv (or ArtCon_openalex.csv).
-Input:  title + abstract per row
+Generate TF-IDF (lexical) embeddings for the configured corpus.
+Input:  title + abstract per row of the enriched corpus CSV (falling back to the
+        canonical CSV when the OpenAlex enrichment has not been run)
 Output: embeddings saved as .npy (shape: N x V) + index CSV mapping row → entry
 
 This is a lexical counterpart to embed_specter2.py: instead of contextual
 SPECTER2 vectors it produces sparse-bag-of-words TF-IDF vectors, densified and
 L2-normalised so cosine similarity = dot product (matching the convention used
-by the SPECTER2 embedding graphs). Row order matches specter2_index.csv, so the
+by the SPECTER2 embedding graphs). Row order matches the semantic index, so the
 output drops straight into the clustering / comparison / viewer machinery as a
 third graph type alongside the original and fine-tuned SPECTER2 graphs.
+
+Defaults for the vectoriser come from [spaces.lexical] in the corpus
+configuration; the command-line flags override them for a single run.
 
 Usage:
     uv run python3 embed_tfidf.py
     uv run python3 embed_tfidf.py --max-features 20000 --ngram-max 2
+    uv run python3 embed_tfidf.py --config other_corpus.toml
 """
 import argparse
 import csv
@@ -20,13 +25,18 @@ import os
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-INPUT      = "ArtCon_openalex.csv"   # falls back to ArtCon.csv if not found
-OUTPUT_NPY = "tfidf_embeddings.npy"
-OUTPUT_IDX = "tfidf_index.csv"
+import corpus_config
+
+CFG = corpus_config.load_or_exit()
+
+INPUT      = CFG.artifact("openalex")   # falls back to the canonical CSV
+FALLBACK   = CFG.artifact("canonical")
+OUTPUT_NPY = CFG.artifact("lexical_embeddings")
+OUTPUT_IDX = CFG.artifact("lexical_index")
 
 
 def load_rows():
-    path = INPUT if os.path.exists(INPUT) else "ArtCon.csv"
+    path = INPUT if os.path.exists(INPUT) else FALLBACK
     print(f"Loading entries from {path}…")
     with open(path, encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
@@ -35,16 +45,21 @@ def load_rows():
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--max-features", type=int, default=20000,
+    ap = argparse.ArgumentParser(description=__doc__)
+    corpus_config.add_config_argument(ap)
+    ap.add_argument("--max-features", type=int,
+                    default=int(CFG.get("spaces.lexical.max_features", 20000)),
                     help="Cap on vocabulary size (most frequent terms kept). "
                          "Keeps the dense .npy a reasonable size (default 20000)")
-    ap.add_argument("--ngram-max", type=int, default=2,
+    ap.add_argument("--ngram-max", type=int,
+                    default=int(CFG.get("spaces.lexical.ngram_max", 2)),
                     help="Max n-gram length; 1=unigrams, 2=uni+bigrams (default 2)")
-    ap.add_argument("--min-df", type=int, default=2,
+    ap.add_argument("--min-df", type=int,
+                    default=int(CFG.get("spaces.lexical.min_df", 2)),
                     help="Ignore terms appearing in fewer than this many docs (default 2)")
     args = ap.parse_args()
 
+    CFG.ensure_output_dir()
     rows = load_rows()
 
     # Same text SPECTER2 sees: title + abstract (here joined with a space, since

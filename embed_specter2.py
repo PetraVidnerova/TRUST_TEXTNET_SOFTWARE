@@ -1,11 +1,19 @@
 """
-Generate SPECTER2 embeddings for each entry in ArtCon.csv (or ArtCon_openalex.csv).
-Input:  title + abstract per row
+Generate SPECTER2 embeddings for the configured corpus.
+Input:  title + abstract per row of the enriched corpus CSV (falling back to the
+        canonical CSV when the OpenAlex enrichment has not been run)
 Output: embeddings saved as .npy (shape: N x 768) + index CSV mapping row → entry
 
 Use --finetuned to embed with the fine-tuned LoRA adapter (finetune_specter2.py
 output) instead of the stock proximity adapter. Fine-tuned embeddings are written
-to specter2finetuned_embeddings.npy, the filename the clustering/topic steps expect.
+to the configured "finetuned_embeddings" artifact, the file the clustering and
+topic steps expect. The adapter directory is a single configuration key, shared
+with finetune_specter2.py, so the writer and reader cannot disagree about it.
+
+Usage:
+    uv run python3 embed_specter2.py
+    uv run python3 embed_specter2.py --finetuned
+    uv run python3 embed_specter2.py --config other_corpus.toml
 """
 import argparse
 import csv
@@ -15,19 +23,25 @@ from tqdm import tqdm
 from transformers import AutoTokenizer
 from adapters import AutoAdapterModel
 
-INPUT         = "ArtCon_openalex.csv"   # falls back to ArtCon.csv if not found
-OUTPUT_NPY    = "specter2_embeddings.npy"
-OUTPUT_NPY_FT = "specter2finetuned_embeddings.npy"
-OUTPUT_IDX    = "specter2_index.csv"
-BATCH_SIZE    = 16
-MAX_LENGTH    = 512
-ADAPTER       = "allenai/specter2"      # proximity adapter — good for similarity search
-FT_ADAPTER    = "finnedtuned_model"     # fine-tuned LoRA adapter dir (finetune_specter2.py output)
+import corpus_config
+
+CFG = corpus_config.load_or_exit()
+
+INPUT         = CFG.artifact("openalex")   # falls back to the canonical CSV
+FALLBACK      = CFG.artifact("canonical")
+OUTPUT_NPY    = CFG.artifact("semantic_embeddings")
+OUTPUT_NPY_FT = CFG.artifact("finetuned_embeddings")
+OUTPUT_IDX    = CFG.artifact("index")
+BATCH_SIZE    = int(CFG.get("spaces.semantic.batch_size", 16))
+MAX_LENGTH    = int(CFG.get("spaces.semantic.max_length", 512))
+BASE_MODEL    = str(CFG.get("spaces.semantic.base_model"))
+ADAPTER       = str(CFG.get("spaces.semantic.adapter"))   # proximity adapter
+FT_ADAPTER    = CFG.artifact("adapter_dir")  # fine-tuned LoRA adapter directory
 
 
 def load_model(finetuned=False):
-    tokenizer = AutoTokenizer.from_pretrained("allenai/specter2_base")
-    model = AutoAdapterModel.from_pretrained("allenai/specter2_base")
+    tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL)
+    model = AutoAdapterModel.from_pretrained(BASE_MODEL)
     if finetuned:
         print(f"Loading fine-tuned SPECTER2 adapter from {FT_ADAPTER}/ ...")
         model.load_adapter(FT_ADAPTER, load_as="coupling_lora", set_active=True)
@@ -43,7 +57,7 @@ def load_model(finetuned=False):
 
 def load_rows():
     import os
-    path = INPUT if os.path.exists(INPUT) else "ArtCon.csv"
+    path = INPUT if os.path.exists(INPUT) else FALLBACK
     print(f"Loading entries from {path}...")
     with open(path, encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
@@ -69,6 +83,7 @@ def encode_batch(texts, tokenizer, model, device):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    corpus_config.add_config_argument(parser)
     parser.add_argument("--finetuned", action="store_true",
                         help=f"embed with the fine-tuned LoRA adapter in {FT_ADAPTER}/ "
                              f"and write to {OUTPUT_NPY_FT}")
@@ -76,6 +91,7 @@ def main():
 
     output_npy = OUTPUT_NPY_FT if args.finetuned else OUTPUT_NPY
 
+    CFG.ensure_output_dir()
     tokenizer, model, device = load_model(finetuned=args.finetuned)
     rows = load_rows()
 

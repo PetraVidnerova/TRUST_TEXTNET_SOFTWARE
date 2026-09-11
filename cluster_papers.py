@@ -1,13 +1,21 @@
 """
-Cluster papers using UMAP + HDBSCAN.
+Cluster papers using UMAP + HDBSCAN, or Louvain on a similarity graph.
 
 Feature sources:
-  embeddings  — SPECTER2 embeddings (696×768), UMAP → HDBSCAN
-  keywords    — TF-IDF on extracted keyphrases,  UMAP → HDBSCAN
-  stance      — thesis stance vectors (5-dim, no UMAP needed), HDBSCAN directly
+  embeddings  — semantic (SPECTER2) embeddings, UMAP → HDBSCAN
+  tfidf       — lexical (TF-IDF) embeddings,    UMAP → HDBSCAN
+  keywords    — TF-IDF on extracted keyphrases, UMAP → HDBSCAN
+  stance      — thesis stance vectors (no UMAP needed), HDBSCAN directly
+  louvain_*   — Louvain community detection on the corresponding similarity
+                graph (no noise label — all papers assigned to a community)
 
-Output: ArtCon_clusters.csv with columns
-  cluster_embeddings, cluster_keywords, cluster_stance  (−1 = noise)
+Every path, threshold and hyperparameter below comes from the corpus
+configuration (see corpus_config.py). Each representation space carries its own
+similarity threshold: lexical and semantic cosines live roughly 1.5 orders of
+magnitude apart.
+
+Output: the configured "clusters" artifact, with one cluster_* column per
+method that has been run (−1 = noise).
 
 Usage:
     uv run python3 cluster_papers.py               # all methods
@@ -20,10 +28,7 @@ Usage:
     uv run python3 cluster_papers.py --method louvain_embeddings_ft
     uv run python3 cluster_papers.py --method tfidf
     uv run python3 cluster_papers.py --method louvain_tfidf
-
-Feature sources:
-  louvain     — Louvain community detection on the document similarity graph
-                (no noise label — all papers assigned to a community)
+    uv run python3 cluster_papers.py --config other_corpus.toml
 """
 import argparse
 import numpy as np
@@ -32,23 +37,38 @@ import umap
 import hdbscan
 from collections import Counter
 
-EMBEDDINGS_FILE    = "specter2_embeddings.npy"
-EMBEDDINGS_FT_FILE = "specter2finetuned_embeddings.npy"
-TFIDF_FILE         = "tfidf_embeddings.npy"
-INDEX_FILE         = "specter2_index.csv"
+import corpus_config
+
+CFG = corpus_config.load_or_exit()
+
+EMBEDDINGS_FILE    = CFG.artifact("semantic_embeddings")
+EMBEDDINGS_FT_FILE = CFG.artifact("finetuned_embeddings")
+TFIDF_FILE         = CFG.artifact("lexical_embeddings")
+INDEX_FILE         = CFG.artifact("index")
 
 # TF-IDF cosine similarities are far smaller than SPECTER2's (~0.02 median vs
-# ~0.91), so the lexical similarity graph needs its own, much lower threshold.
-TFIDF_THRESHOLD = 0.10
-KEYWORDS_FILE   = "ArtCon_keywords.csv"
-THESES_FILE     = "ArtCon_theses.csv"
-OUTPUT_FILE     = "ArtCon_clusters.csv"
+# ~0.91), so the lexical similarity graph carries its own, much lower threshold.
+EMB_THRESHOLD   = float(CFG.get("spaces.semantic.threshold", 0.94))
+EMB_FT_THRESHOLD = float(CFG.get("spaces.finetuned.threshold", 0.94))
+TFIDF_THRESHOLD = float(CFG.get("spaces.lexical.threshold", 0.10))
+KEYWORDS_FILE   = CFG.artifact("keywords")
+THESES_FILE     = CFG.artifact("annotations")
+OUTPUT_FILE     = CFG.artifact("clusters")
 
-UMAP_N_COMPONENTS = 15
-UMAP_MIN_DIST     = 0.0
+UMAP_N_COMPONENTS = int(CFG.get("clustering.umap_n_components", 15))
+UMAP_MIN_DIST     = float(CFG.get("clustering.umap_min_dist", 0.0))
+UMAP_RANDOM_STATE = int(CFG.get("clustering.random_state", 42))
 
-HDBSCAN_MIN_CLUSTER_SIZE = 30
-HDBSCAN_MIN_SAMPLES      = 3
+NN_EMBEDDINGS = int(CFG.get("clustering.umap_n_neighbors_embeddings", 8))
+NN_LEXICAL    = int(CFG.get("clustering.umap_n_neighbors_lexical", 15))
+NN_KEYWORDS   = int(CFG.get("clustering.umap_n_neighbors_keywords", 15))
+
+HDBSCAN_MIN_CLUSTER_SIZE = int(CFG.get("clustering.hdbscan_min_cluster_size", 30))
+HDBSCAN_MIN_SAMPLES      = int(CFG.get("clustering.hdbscan_min_samples", 2))
+HDBSCAN_STANCE_MIN_CLUSTER_SIZE = int(
+    CFG.get("clustering.hdbscan_stance_min_cluster_size", 15))
+LOUVAIN_MIN_SHARED_KW = int(CFG.get("clustering.louvain_min_shared_keywords", 2))
+LOUVAIN_SEED          = int(CFG.get("clustering.louvain_seed", 42))
 
 THESIS_KEYS = [
     "current_possibility", "future_possibility", "functionalism",
@@ -61,21 +81,21 @@ def load_embeddings():
     print("Loading SPECTER2 embeddings…")
     mat = np.load(EMBEDDINGS_FILE)
     print(f"  {mat.shape[0]} papers × {mat.shape[1]} dims")
-    return mat, 8   # n_neighbors tuned for embedding space
+    return mat, NN_EMBEDDINGS   # n_neighbors tuned for embedding space
 
 
 def load_embeddings_ft():
     print("Loading fine-tuned SPECTER2 embeddings…")
     mat = np.load(EMBEDDINGS_FT_FILE)
     print(f"  {mat.shape[0]} papers × {mat.shape[1]} dims")
-    return mat, 8
+    return mat, NN_EMBEDDINGS
 
 
 def load_tfidf_embeddings():
     print("Loading TF-IDF embeddings…")
     mat = np.load(TFIDF_FILE)
     print(f"  {mat.shape[0]} papers × {mat.shape[1]} dims")
-    return mat, 15   # n_neighbors tuned for the high-dim lexical space
+    return mat, NN_LEXICAL   # n_neighbors tuned for the high-dim lexical space
 
 
 def load_keyword_tfidf():
@@ -93,7 +113,7 @@ def load_keyword_tfidf():
     mat = vec.fit_transform(docs).toarray().astype(np.float32)
     n_empty = sum(1 for d in docs if not d.strip())
     print(f"  {mat.shape[0]} papers × {mat.shape[1]} keyword features  ({n_empty} with no keywords)")
-    return mat, 15  # n_neighbors tuned for keyword space
+    return mat, NN_KEYWORDS  # n_neighbors tuned for keyword space
 
 
 def load_stance():
@@ -115,7 +135,7 @@ def run_clustering(matrix, n_neighbors, name):
         n_neighbors=n_neighbors,
         min_dist=UMAP_MIN_DIST,
         metric="cosine",
-        random_state=42,
+        random_state=UMAP_RANDOM_STATE,
     )
     reduced = reducer.fit_transform(matrix)
     return _hdbscan(reduced, name, min_cluster_size=HDBSCAN_MIN_CLUSTER_SIZE)
@@ -125,7 +145,7 @@ def _louvain_on_graph(G, n_nodes):
     """Run Louvain on a pre-built graph, collapse singletons to noise."""
     import networkx as nx
     from networkx.algorithms.community import louvain_communities
-    communities = louvain_communities(G, weight="weight", seed=42)
+    communities = louvain_communities(G, weight="weight", seed=LOUVAIN_SEED)
     communities = sorted(communities, key=len, reverse=True)
     real    = [c for c in communities if len(c) > 1]
     n_noise = sum(len(c) for c in communities if len(c) == 1)
@@ -144,7 +164,7 @@ def run_louvain_embeddings():
     """Louvain on cosine-similarity graph (SPECTER2 embeddings)."""
     import networkx as nx
     from sklearn.metrics.pairwise import cosine_similarity
-    threshold = 0.94
+    threshold = EMB_THRESHOLD
     print("Louvain (embeddings): loading embeddings…")
     embeddings = np.load(EMBEDDINGS_FILE).astype(np.float32)
     sim_matrix = cosine_similarity(embeddings)
@@ -164,7 +184,7 @@ def run_louvain_embeddings_ft():
     """Louvain on cosine-similarity graph (fine-tuned SPECTER2 embeddings)."""
     import networkx as nx
     from sklearn.metrics.pairwise import cosine_similarity
-    threshold = 0.94
+    threshold = EMB_FT_THRESHOLD
     print("Louvain (fine-tuned embeddings): loading embeddings…")
     embeddings = np.load(EMBEDDINGS_FT_FILE).astype(np.float32)
     sim_matrix = cosine_similarity(embeddings)
@@ -203,7 +223,7 @@ def run_louvain_tfidf():
 def run_louvain_keywords():
     """Louvain on keyword co-occurrence graph."""
     import networkx as nx
-    min_shared = 2
+    min_shared = LOUVAIN_MIN_SHARED_KW
     print("Louvain (keywords): loading keywords…")
     df = pd.read_csv(KEYWORDS_FILE)
     kw_sets = [
@@ -225,14 +245,15 @@ def run_louvain_keywords():
 
 def run_stance_clustering(matrix):
     """Direct HDBSCAN on 5-dim stance vectors (no UMAP needed)."""
-    return _hdbscan(matrix, "stance", min_cluster_size=15)
+    return _hdbscan(matrix, "stance",
+                    min_cluster_size=HDBSCAN_STANCE_MIN_CLUSTER_SIZE)
 
 
 def _hdbscan(matrix, name, min_cluster_size):
     print(f"HDBSCAN clustering for {name}…")
     clusterer = hdbscan.HDBSCAN(
         min_cluster_size=min_cluster_size,
-        min_samples=2,
+        min_samples=HDBSCAN_MIN_SAMPLES,
         metric="euclidean",
         cluster_selection_method="leaf",
     )
@@ -248,7 +269,8 @@ def _hdbscan(matrix, name, min_cluster_size):
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
+    corpus_config.add_config_argument(parser)
     parser.add_argument("--method",
                         choices=["embeddings", "keywords", "stance",
                                  "louvain_embeddings", "louvain_keywords",
@@ -324,6 +346,7 @@ def main():
     elif "cluster_louvain_tfidf" not in index.columns:
         index["cluster_louvain_tfidf"] = -1
 
+    CFG.ensure_output_dir()
     index.to_csv(OUTPUT_FILE, index=False)
     print(f"\nWritten {OUTPUT_FILE}")
 

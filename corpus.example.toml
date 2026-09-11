@@ -1,0 +1,157 @@
+# Example corpus definition.
+#
+# Copy to `corpus.toml` (discovered automatically in the working directory) or
+# pass it explicitly: `uv run python3 <script>.py --config my_corpus.toml`.
+#
+# Everything below except `[source].path` and `[source.fields]` is optional —
+# the values shown are the built-in defaults, which reproduce the ARTCON
+# pipeline exactly.  `uv run python3 corpus_config.py` prints what the pipeline
+# would actually use.
+#
+# This file is safe to commit: it never contains a credential, only where to
+# find one.
+
+[corpus]
+# Namespaces the derived artifacts.  `prefix` defaults to `name`.
+name = "Cognition"
+# slug   = "cognition"
+# prefix = "Cognition"
+# Every derived artifact is written here.  Give each corpus its own directory
+# and two corpora can share one working tree without overwriting each other.
+output_dir = "corpora/cognition"
+
+[source]
+# The bibliographic export to ingest, relative to this file.
+path = "cognition_zotero.csv"
+kind = "zotero"
+
+# How this export's columns map onto the canonical schema.  Change these and
+# a Scopus, Web of Science or Dimensions export ingests with no code change.
+# `key` is the stable per-paper identifier external annotations join on.
+[source.fields]
+key      = "Key"
+authors  = "Author"
+year     = "Publication Year"
+title    = "Title"
+journal  = "Publication Title"
+volume   = "Volume"
+issue    = "Issue"
+pages    = "Pages"
+doi      = "DOI"
+url      = "Url"
+abstract = "Abstract Note"
+
+# Optional: override an individual artifact's filename.
+# `adapter_dir` is the LoRA adapter `embed_specter2.py --finetuned` reads;
+# `adapter_out_dir` is where `finetune_specter2.py` writes a new one. They are
+# separate on purpose, so training never overwrites the adapter in use — point
+# `adapter_dir` at a fresh run once it is worth embedding with.
+# [artifacts]
+# clusters        = "clusters-v2.csv"
+# adapter_dir     = "finnedtuned_model"
+# adapter_out_dir = "specter2_finetuned"
+
+[openalex]
+# Required by every stage that queries OpenAlex — it identifies you to the
+# API's polite pool.  There is deliberately no default: those stages refuse to
+# run, before issuing a request, until this is set.
+contact = "you@example.org"
+# The key itself is never stored here, only where to look for it.
+api_key_file = "openalex_api_key.txt"
+api_key_env  = "OPENALEX_API_KEY"
+request_delay = 0.1
+max_retries   = 6
+
+[spaces.semantic]
+base_model     = "allenai/specter2_base"
+adapter        = "allenai/specter2"
+batch_size     = 16
+max_length     = 512
+threshold      = 0.94
+viewer_min     = 0.92
+viewer_default = 0.93
+viewer_steps   = [0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98]
+
+[spaces.lexical]
+max_features = 20000
+ngram_max    = 2
+min_df       = 2
+# Lexical cosines sit ~1.5 orders of magnitude below semantic ones
+# (~0.02 median vs ~0.91), so this space carries its own thresholds.
+threshold      = 0.10
+viewer_min     = 0.08
+viewer_default = 0.12
+viewer_steps   = [0.08, 0.10, 0.12, 0.15, 0.20]
+
+[spaces.finetuned]
+threshold      = 0.94
+viewer_min     = 0.92
+viewer_default = 0.93
+viewer_steps   = [0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98]
+# Coupling-supervised LoRA fine-tuning (the one stage that wants a GPU).
+epochs        = 3
+learning_rate = 2e-5
+batch_size    = 16
+max_length    = 512
+lora_rank     = 16
+lora_alpha    = 32
+lora_dropout  = 0.1
+min_coupling  = 2
+pool          = "cls"
+seed          = 42
+
+[keyphrases]
+model      = "ml6team/keyphrase-extraction-kbir-inspec"
+batch_size = 16
+min_score  = 0.5
+
+[clustering]
+umap_n_components            = 15
+umap_min_dist                = 0.0
+umap_n_neighbors_embeddings  = 8
+umap_n_neighbors_lexical     = 15
+umap_n_neighbors_keywords    = 15
+hdbscan_min_cluster_size     = 30
+hdbscan_min_samples          = 2
+hdbscan_stance_min_cluster_size = 15
+louvain_min_shared_keywords  = 2
+louvain_seed                 = 42
+random_state                 = 42
+
+[topics]
+umap_n_components        = 15
+umap_n_neighbors         = 8
+umap_min_dist            = 0.0
+hdbscan_min_cluster_size = 15
+hdbscan_min_samples      = 2
+ngram_max                = 2
+min_df                   = 2
+nr_topics                = "auto"
+random_state             = 42
+
+[viewer]
+year_min            = 1987
+year_max            = 2025
+min_shared_keywords = 2
+min_shared_refs     = 3
+keyword_steps       = [1, 2, 3]
+coupling_steps      = [2, 3, 5, 10]
+
+# Optional: classifications produced outside the framework, joined on the
+# `key` field above.  The first existing path of each source wins; a source
+# whose files are all absent is simply left out and its controls are omitted
+# from the exports.  Set `sources = []` to disable annotation entirely.
+[[annotation.sources]]
+name  = "claude"
+label = "Opus"
+paths = ["claude_classifications.json"]
+
+[[annotation.sources]]
+name  = "gemini"
+label = "Gemini"
+paths = ["gemini_classifications.json"]
+
+[[annotation.sources]]
+name  = "fable"
+label = "Fable"
+paths = ["fable_results.jsonl", "claude_results.jsonl"]

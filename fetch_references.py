@@ -1,12 +1,17 @@
 """
 Fetch referenced_works for each paper that has an OpenAlex ID.
 
-Output: ArtCon_references.csv
+Output: the configured "references" artifact
   columns: openalex_id, references (pipe-separated list of referenced OpenAlex IDs)
+
+Paths, the contact address sent to OpenAlex and the location of the API key all
+come from the corpus configuration (see corpus_config.py).
 
 Usage:
     uv run python3 fetch_references.py
+    uv run python3 fetch_references.py --config other_corpus.toml
 """
+import argparse
 import csv
 import os
 import time
@@ -14,22 +19,20 @@ import requests
 import pandas as pd
 from tqdm import tqdm
 
+import corpus_config
+
+CFG = corpus_config.load_or_exit()
+
 # API key is optional — OpenAlex's polite pool only needs a mailto contact.
-try:
-    with open("openalex_api_key.txt") as f:
-        API_KEY = f.read().strip()
-except FileNotFoundError:
-    API_KEY = None
+API_KEY = CFG.openalex_api_key
 
-EMAIL   = "petra@cs.cas.cz"
-BASE    = "https://api.openalex.org"
-HEADERS = {"User-Agent": f"AbstractFetcher/1.0 (mailto:{EMAIL})"}
+BASE = "https://api.openalex.org"
 
-INPUT   = "ArtCon_clusters.csv"
-OUTPUT  = "ArtCon_references.csv"
+INPUT  = CFG.artifact("clusters")
+OUTPUT = CFG.artifact("references")
 
-DELAY   = 0.1   # seconds between requests (polite pool allows ~10 req/s)
-MAX_RETRIES = 6
+DELAY       = float(CFG.get("openalex.request_delay", 0.1))  # polite pool allows ~10 req/s
+MAX_RETRIES = int(CFG.get("openalex.max_retries", 6))
 
 
 def fetch_references(openalex_id: str) -> list[str]:
@@ -40,14 +43,15 @@ def fetch_references(openalex_id: str) -> list[str]:
     """
     work_id = openalex_id.rstrip("/").split("/")[-1]
     url = f"{BASE}/works/{work_id}"
-    params = {"select": "id,referenced_works", "mailto": EMAIL}
+    params = {"select": "id,referenced_works", "mailto": CFG.openalex_contact}
     if API_KEY:
         params["api_key"] = API_KEY
 
     delay = 1.0
     for _ in range(MAX_RETRIES):
         try:
-            r = requests.get(url, headers=HEADERS, params=params, timeout=15)
+            r = requests.get(url, headers={"User-Agent": CFG.openalex_user_agent()},
+                             params=params, timeout=15)
         except requests.RequestException:
             time.sleep(delay)
             delay = min(delay * 2, 30)
@@ -64,6 +68,16 @@ def fetch_references(openalex_id: str) -> list[str]:
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    corpus_config.add_config_argument(parser)
+    parser.parse_args()
+
+    # Refuse before any request when OpenAlex has nobody to contact.
+    try:
+        CFG.openalex_contact
+    except corpus_config.ConfigError as exc:
+        corpus_config.fail(str(exc))
+
     df = pd.read_csv(INPUT).fillna("")
     has_id = df[df["openalex_id"].str.startswith("https://openalex.org/")]
     print(f"Fetching references for {len(has_id)} papers…")
@@ -76,6 +90,8 @@ def main():
         print(f"  Resuming — {len(done)} already fetched")
     except FileNotFoundError:
         pass
+
+    CFG.ensure_output_dir()
 
     def flush(rows):
         """Atomically write progress so an interrupted run can resume."""

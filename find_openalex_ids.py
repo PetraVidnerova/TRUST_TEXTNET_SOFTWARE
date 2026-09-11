@@ -1,31 +1,39 @@
 """
-Find OpenAlex IDs for each entry in ArtCon.csv.
+Find OpenAlex IDs for each entry in the canonical corpus CSV.
 Strategy:
   1. If DOI present → look up directly by DOI (reliable)
   2. Else → search by title, verify with author/year match
-Output: ArtCon_openalex.csv with added columns openalex_id, match_method
+Output: the configured "openalex" artifact — the canonical CSV with added
+columns openalex_id, match_method.
+
+Paths, the contact address sent to OpenAlex and the location of the API key all
+come from the corpus configuration (see corpus_config.py).
+
+Usage:
+    uv run python3 find_openalex_ids.py
+    uv run python3 find_openalex_ids.py --config other_corpus.toml
 """
+import argparse
 import csv
 import time
 import re
 import requests
 from tqdm import tqdm
 
+import corpus_config
+
+CFG = corpus_config.load_or_exit()
+
 # API key is optional — OpenAlex's polite pool only needs a mailto contact.
-try:
-    with open("openalex_api_key.txt") as _f:
-        API_KEY = _f.read().strip()
-except FileNotFoundError:
-    API_KEY = None
+API_KEY = CFG.openalex_api_key
 
-EMAIL = "petra@cs.cas.cz"
 BASE = "https://api.openalex.org"
-HEADERS = {"User-Agent": f"AbstractFetcher/1.0 (mailto:{EMAIL})"}
 
-INPUT  = "ArtCon.csv"
-OUTPUT = "ArtCon_openalex.csv"
+INPUT  = CFG.artifact("canonical")
+OUTPUT = CFG.artifact("openalex")
 
-MAX_RETRIES = 6
+MAX_RETRIES = int(CFG.get("openalex.max_retries", 6))
+DELAY       = float(CFG.get("openalex.request_delay", 0.1))
 
 
 def _get(url: str, params: dict | None = None, timeout: int = 15):
@@ -36,14 +44,17 @@ def _get(url: str, params: dict | None = None, timeout: int = 15):
     every attempt failed.
     """
     params = dict(params or {})
-    params["mailto"] = EMAIL          # polite pool — avoids aggressive rate limiting
+    # Polite pool — avoids aggressive rate limiting. Reading the contact here
+    # means the stage refuses before its first request when none is configured.
+    params["mailto"] = CFG.openalex_contact
     if API_KEY:
         params["api_key"] = API_KEY
 
     delay = 1.0
     for _ in range(MAX_RETRIES):
         try:
-            r = requests.get(url, headers=HEADERS, params=params, timeout=timeout)
+            r = requests.get(url, headers={"User-Agent": CFG.openalex_user_agent()},
+                             params=params, timeout=timeout)
         except requests.RequestException:
             time.sleep(delay)
             delay = min(delay * 2, 30)
@@ -143,6 +154,16 @@ def search_by_title(title: str, year: str, authors: str) -> tuple[str, str]:
 def main():
     import os
 
+    parser = argparse.ArgumentParser(description=__doc__)
+    corpus_config.add_config_argument(parser)
+    parser.parse_args()
+
+    # Refuse before any request when OpenAlex has nobody to contact.
+    try:
+        CFG.openalex_contact
+    except corpus_config.ConfigError as exc:
+        corpus_config.fail(str(exc))
+
     with open(INPUT, encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
 
@@ -164,6 +185,7 @@ def main():
     retried = 0
     # Write to a temp file and atomically replace, so an interrupted run can never
     # truncate/destroy the existing OUTPUT (which resume above reads from).
+    CFG.ensure_output_dir()
     tmp = OUTPUT + ".tmp"
     with open(tmp, "w", newline="", encoding="utf-8") as out:
         writer = csv.DictWriter(out, fieldnames=fieldnames)
@@ -206,7 +228,7 @@ def main():
             bar.set_postfix(found=found, method=match_method or "-")
 
             # Polite rate limit: ~10 req/s max, OpenAlex allows more but be nice
-            time.sleep(0.1)
+            time.sleep(DELAY)
 
     os.replace(tmp, OUTPUT)
     print(f"\nDone. {found}/{len(rows)} entries matched ({retried} freshly queried this run).")

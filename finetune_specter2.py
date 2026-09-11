@@ -1,5 +1,5 @@
 """
-Fine-tune SPECTER2 on the ARTCON dataset using bibliographic coupling
+Fine-tune SPECTER2 on the configured corpus using bibliographic coupling
 as the training signal (papers sharing many references → should embed close).
 
 Method
@@ -8,13 +8,16 @@ Method
   - Adds a LoRA adapter on top (trains only ~2M parameters instead of 110M)
   - Trains with MultipleNegativesRankingLoss (in-batch negatives — efficient
     for small datasets, no need to mine hard negatives explicitly)
-  - Positive pairs: paper pairs with bibliographic coupling score >= MIN_COUPLING
+  - Positive pairs: paper pairs with bibliographic coupling score >= min-coupling
   - Saves the LoRA adapter weights (small file, ~few MB)
 
 After training
 --------------
-  Copy the saved adapter directory back to this machine and point
-  embed_specter2.py at it (see OUTPUT_ADAPTER path below).
+  The adapter is written to the configuration's `adapter_out_dir`
+  (default `specter2_finetuned/`).  `embed_specter2.py --finetuned` reads
+  `adapter_dir` (default `finnedtuned_model/`) — a separate key, so training
+  never overwrites the adapter the embedding step is currently using.  Point
+  `adapter_dir` at the new directory once a run is worth embedding with.
 
 Requirements (GPU machine)
 --------------------------
@@ -24,6 +27,7 @@ Usage
 -----
   python finetune_specter2.py
   python finetune_specter2.py --epochs 5 --lr 3e-5 --min-coupling 3
+  python finetune_specter2.py --config other_corpus.toml
 """
 import argparse
 import random
@@ -37,22 +41,33 @@ from transformers import AutoTokenizer, get_linear_schedule_with_warmup
 from adapters import AutoAdapterModel, LoRAConfig
 from tqdm import tqdm
 
-# ── Files (paths relative to this script) ──────────────────────────────────
-COUPLING_FILE  = "ArtCon_coupling.npz"
-PAPERS_FILE    = "ArtCon_clusters.csv"   # has title + abstract columns
-THESES_FILE    = "ArtCon_theses.csv"     # fallback for abstract column
-OUTPUT_ADAPTER = "specter2_finetuned"    # directory to save adapter weights
+import corpus_config
 
-# ── Defaults ────────────────────────────────────────────────────────────────
-BASE_MODEL     = "allenai/specter2_base"
-PROXY_ADAPTER  = "allenai/specter2"      # proximity adapter
-LORA_RANK      = 16
-LORA_ALPHA     = 32
-LORA_DROPOUT   = 0.1
-MAX_LENGTH     = 512
-BATCH_SIZE     = 16
-MIN_COUPLING   = 2     # minimum shared references to count as a positive pair
-SEED           = 42
+CFG = corpus_config.load_or_exit()
+
+# ── Files (from the corpus configuration) ──────────────────────────────────
+COUPLING_FILE  = CFG.artifact("coupling_npz")
+PAPERS_FILE    = CFG.artifact("clusters")      # has title + abstract columns
+THESES_FILE    = CFG.artifact("annotations")   # fallback for abstract column
+CANONICAL_FILE = CFG.artifact("canonical")     # second fallback for abstracts
+OUTPUT_ADAPTER = CFG.artifact("adapter_out_dir")  # where to save adapter weights
+# Deliberately not "adapter_dir": that is what embed_specter2.py --finetuned
+# reads, and a training run must not overwrite the adapter in use.
+
+# ── Defaults (from [spaces.semantic] / [spaces.finetuned]) ─────────────────
+BASE_MODEL     = str(CFG.get("spaces.semantic.base_model"))
+PROXY_ADAPTER  = str(CFG.get("spaces.semantic.adapter"))   # proximity adapter
+LORA_RANK      = int(CFG.get("spaces.finetuned.lora_rank", 16))
+LORA_ALPHA     = int(CFG.get("spaces.finetuned.lora_alpha", 32))
+LORA_DROPOUT   = float(CFG.get("spaces.finetuned.lora_dropout", 0.1))
+MAX_LENGTH     = int(CFG.get("spaces.finetuned.max_length", 512))
+BATCH_SIZE     = int(CFG.get("spaces.finetuned.batch_size", 16))
+# minimum shared references to count as a positive pair
+MIN_COUPLING   = int(CFG.get("spaces.finetuned.min_coupling", 2))
+EPOCHS         = int(CFG.get("spaces.finetuned.epochs", 3))
+LEARNING_RATE  = float(CFG.get("spaces.finetuned.learning_rate", 2e-5))
+POOL           = str(CFG.get("spaces.finetuned.pool", "cls"))
+SEED           = int(CFG.get("spaces.finetuned.seed", 42))
 
 
 def set_seed(seed):
@@ -130,10 +145,14 @@ def encode(model, batch: dict, pool: str = "cls") -> torch.Tensor:
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def build_texts(papers_file, theses_file, tokenizer):
-    """Build title + SEP + abstract strings for all 696 papers."""
+    """Build title + SEP + abstract strings for every paper in the corpus."""
+    import os
     df = pd.read_csv(papers_file).fillna("")
     if "abstract" not in df.columns:
-        df2 = pd.read_csv(theses_file).fillna("")
+        # The clusters file carries no abstract column; take it from whichever
+        # upstream artifact is present, in the same row order.
+        fallback = theses_file if os.path.exists(theses_file) else CANONICAL_FILE
+        df2 = pd.read_csv(fallback).fillna("")
         df["abstract"] = df2["abstract"].values
     sep = tokenizer.sep_token
     return [
@@ -160,13 +179,14 @@ def build_pairs(coupling_npz, min_coupling):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--epochs",       type=int,   default=3)
-    parser.add_argument("--lr",           type=float, default=2e-5)
+    parser = argparse.ArgumentParser(description=__doc__)
+    corpus_config.add_config_argument(parser)
+    parser.add_argument("--epochs",       type=int,   default=EPOCHS)
+    parser.add_argument("--lr",           type=float, default=LEARNING_RATE)
     parser.add_argument("--batch-size",   type=int,   default=BATCH_SIZE)
     parser.add_argument("--min-coupling", type=int,   default=MIN_COUPLING)
     parser.add_argument("--lora-rank",    type=int,   default=LORA_RANK)
-    parser.add_argument("--pool",         choices=["cls", "mean"], default="cls")
+    parser.add_argument("--pool",         choices=["cls", "mean"], default=POOL)
     args = parser.parse_args()
 
     set_seed(SEED)
@@ -250,10 +270,11 @@ def main():
         print(f"  Epoch {epoch} — avg loss: {avg:.4f}")
 
     # ── Save adapter ──────────────────────────────────────────────────────────
+    CFG.ensure_output_dir()
     model.save_adapter(OUTPUT_ADAPTER, "coupling_lora")
     print(f"\nSaved LoRA adapter → {OUTPUT_ADAPTER}/")
-    print("To re-embed with the fine-tuned model, load it in embed_specter2.py:")
-    print(f'  model.load_adapter("{OUTPUT_ADAPTER}", load_as="coupling_lora", set_active=True)')
+    print("To embed with it, point [artifacts].adapter_dir at that directory, then:")
+    print("  uv run python3 embed_specter2.py --finetuned")
 
 
 if __name__ == "__main__":

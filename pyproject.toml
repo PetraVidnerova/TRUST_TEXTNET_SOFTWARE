@@ -12,7 +12,6 @@ dependencies = [
     "networkx>=3.6.1",
     "numpy>=2.4.3",
     "plotly>=6.6.0",
-    "python-docx>=1.2.0",
     "pyvis>=0.3.2",
     "requests>=2.32.5",
     "scikit-learn>=1.8.0",
@@ -21,4 +20,9 @@ dependencies = [
     "torch>=2.10.0",
     "tqdm>=4.67.3",
     "umap-learn>=0.5.11",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
 ]

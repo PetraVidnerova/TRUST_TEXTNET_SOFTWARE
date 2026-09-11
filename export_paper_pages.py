@@ -1,28 +1,40 @@
 """
-Generate one HTML page per paper in the papers/ subdirectory.
+Generate one HTML page per paper in the configured per-paper-page directory.
+
+Inputs, the output directory and the link back to the viewer all come from the
+corpus configuration (see corpus_config.py).
 
 Usage:
     uv run python3 export_paper_pages.py
+    uv run python3 export_paper_pages.py --config other_corpus.toml
 """
+import argparse
 import colorsys
 import json
 import os
 import pandas as pd
 
-CLUSTERS_FILE        = "ArtCon_clusters.csv"
-ARTCON_FILE          = "ArtCon.csv"
-THESES_FILE          = "ArtCon_theses.csv"
-TOPIC_LABELS_FILE    = "topic_labels.json"
-TOPIC_LABELS_FT_FILE = "topic_labels_ft.json"
-ZOTERO_FILE          = "ArtCon_from_zotero_abstracts.csv"
-CLAUDE_CLF_FILE      = "claude_classifications.json"
-GEMINI_CLF_FILE      = "gemini_classifications.json"
-# Fable results come as JSONL with a different schema (see load_clf_data).
-FABLE_CLF_FILES      = ["fable_results.jsonl", "claude_results.jsonl"]
-# Display names in the UI; keys match the source names used internally.
-# "claude" is the Opus run — shown as "Opus" to distinguish it from Fable.
-CLF_SOURCE_LABELS    = {"claude": "Opus", "gemini": "Gemini", "fable": "Fable"}
-OUTPUT_DIR           = "papers"
+import corpus_config
+
+CFG = corpus_config.load_or_exit()
+
+CLUSTERS_FILE        = CFG.artifact("clusters")
+CANONICAL_FILE       = CFG.artifact("canonical")
+THESES_FILE          = CFG.artifact("annotations")
+TOPIC_LABELS_FILE    = CFG.artifact("topic_labels")
+TOPIC_LABELS_FT_FILE = CFG.artifact("topic_labels_ft")
+SOURCE_KEY_FILE      = CFG.artifact("source_with_abstracts")
+OUTPUT_DIR           = CFG.artifact("paper_pages_dir")
+# Column of the source export carrying the key external classifications join on.
+# May be None when the field mapping declares no stable key.
+SOURCE_KEY_COLUMN    = CFG.optional_field("key")
+
+# Display names for the classification sources, and the link back to the
+# viewer — the same configuration keys export_html.py resolves, so the two
+# exports cannot disagree about where the pages live or where "back" goes.
+CLF_SOURCE_LABELS = {src["name"]: src["label"] for src in CFG.annotation_sources()}
+BACK_LINK = os.path.relpath(CFG.artifact("viewer_entry"),
+                            os.path.abspath(OUTPUT_DIR)).replace(os.sep, "/")
 
 CLF_THESIS_IDS = ["1", "2", "3", "4", "5"]
 
@@ -215,14 +227,17 @@ def load_clf_data():
     thesis_labels: {thesis_id_str: {"pos": ..., "neg": ...}}
     sources:       list of available source names
     """
-    candidates = [("claude", CLAUDE_CLF_FILE), ("gemini", GEMINI_CLF_FILE)]
-    candidates += [("fable", p) for p in FABLE_CLF_FILES if os.path.exists(p)][:1]
-    available = {n: p for n, p in candidates if os.path.exists(p)}
-    if not available or not os.path.exists(ZOTERO_FILE):
+    available = {src["name"]: src["path"] for src in CFG.annotation_sources()}
+    if not available or not SOURCE_KEY_COLUMN or not os.path.exists(SOURCE_KEY_FILE):
         return {}, {}, []
 
-    df_z = pd.read_csv(ZOTERO_FILE, dtype=str).fillna("")
-    key_to_node = {row["Key"]: i for i, row in df_z.iterrows()}
+    df_z = pd.read_csv(SOURCE_KEY_FILE, dtype=str).fillna("")
+    if SOURCE_KEY_COLUMN not in df_z.columns:
+        print(f"  {SOURCE_KEY_FILE} has no {SOURCE_KEY_COLUMN!r} column — "
+              "LLM classifications will be omitted.")
+        return {}, {}, []
+
+    key_to_node = {row[SOURCE_KEY_COLUMN]: i for i, row in df_z.iterrows()}
 
     clf_by_node = {}
     thesis_labels = {}
@@ -243,7 +258,7 @@ def build_page(i: int, row, thesis_row, n_total: int, cluster_labels: dict,
     authors  = str(row.get("authors", "") or "").strip()
     year     = str(row.get("year", "")    or "").strip()
     doi      = str(row.get("doi", "")     or "").strip()
-    # Abstract: prefer ArtCon.csv (abstract col), fall back to theses row
+    # Abstract: prefer the canonical corpus CSV, fall back to the theses row
     abstract = str(row.get("abstract", "") or "").strip()
     if not abstract:
         abstract = str((thesis_row or {}).get("abstract", "") or "").strip()
@@ -356,7 +371,7 @@ def build_page(i: int, row, thesis_row, n_total: int, cluster_labels: dict,
     <span class="counter">Paper {i + 1} of {n_total}</span>
     {next_link}
     <span class="spacer"></span>
-    <a href="../index.html">← Back to graph</a>
+    <a href="{BACK_LINK}">← Back to graph</a>
   </nav>
   <main>
     <h1>{escaped_title}</h1>
@@ -395,11 +410,15 @@ def build_page(i: int, row, thesis_row, n_total: int, cluster_labels: dict,
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    corpus_config.add_config_argument(parser)
+    parser.parse_args()
+
     print("Loading data…")
     df = pd.read_csv(CLUSTERS_FILE)
-    # Merge abstract from ArtCon.csv (the cluster file lacks it)
-    if os.path.exists(ARTCON_FILE):
-        df_base = pd.read_csv(ARTCON_FILE, dtype=str).fillna("")
+    # Merge the abstract in from the canonical CSV (the cluster file lacks it)
+    if os.path.exists(CANONICAL_FILE):
+        df_base = pd.read_csv(CANONICAL_FILE, dtype=str).fillna("")
         if "abstract" in df_base.columns and len(df_base) == len(df):
             df["abstract"] = df_base["abstract"].values
     df_theses = pd.read_csv(THESES_FILE).fillna("") if os.path.exists(THESES_FILE) else None
@@ -427,7 +446,8 @@ def main():
             f.write(html)
 
     print(f"Written {n} pages → {OUTPUT_DIR}/")
-    print("Open papers/0.html or link from graph.html")
+    print(f"Open {os.path.join(OUTPUT_DIR, '0.html')} "
+          f"or link from {CFG.artifact('graph_html')}")
 
 
 if __name__ == "__main__":

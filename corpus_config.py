@@ -1,0 +1,625 @@
+"""
+Corpus configuration resolver.
+
+Every pipeline script asks this module where its inputs and outputs live, which
+source columns carry the canonical fields, who to identify as when calling
+OpenAlex, and where credentials are kept.  Nothing corpus-specific is declared
+in the pipeline scripts themselves any more.
+
+Discovery
+---------
+The configuration is a TOML file, read with the standard library's ``tomllib``
+(no new dependency).  It is located by, in order:
+
+1. an explicit path passed to :func:`load_config`;
+2. ``--config PATH`` (or ``--config=PATH``) on the command line;
+3. the ``CORPUS_CONFIG`` environment variable;
+4. ``corpus.toml`` in the current working directory.
+
+If none of those turns one up, the built-in defaults apply.  Those defaults
+reproduce the ARTCON pipeline exactly as it was before this module existed —
+same filenames, same directory, same models — so a bare
+``uv run python3 embed_tfidf.py`` in the repository root keeps working.
+
+Paths
+-----
+* The *source* bibliography and any externally supplied annotation files are
+  resolved relative to the configuration file's directory (the working
+  directory when there is no configuration file).
+* Every *derived* artifact is resolved relative to ``[corpus].output_dir``,
+  which itself defaults to ``.``.  A second corpus declares its own output
+  directory and therefore cannot overwrite the first one's artifacts.
+
+Usage in a script::
+
+    import corpus_config
+
+    CFG    = corpus_config.load_or_exit()
+    INPUT  = CFG.artifact("openalex")
+    OUTPUT = CFG.artifact("keywords")
+
+and, in ``main()``::
+
+    parser = argparse.ArgumentParser()
+    corpus_config.add_config_argument(parser)
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import sys
+import tomllib
+from datetime import datetime, timezone
+from pathlib import Path
+
+__all__ = [
+    "ConfigError",
+    "CorpusConfig",
+    "add_config_argument",
+    "load_config",
+    "load_or_exit",
+]
+
+CONFIG_FILENAME = "corpus.toml"
+CONFIG_ENV_VAR = "CORPUS_CONFIG"
+
+
+class ConfigError(Exception):
+    """Raised when the configuration is absent-but-required, unreadable or invalid."""
+
+
+# ── Defaults ─────────────────────────────────────────────────────────────────
+#
+# These are the ARTCON values.  They are the one place in the framework where a
+# corpus-specific literal is allowed to appear; every other script reads them
+# from here.  A corpus declares its own values in corpus.toml.
+
+DEFAULTS: dict = {
+    "corpus": {
+        "name": "ArtCon",
+        # slug / prefix default to values derived from `name`
+        "slug": None,
+        "prefix": None,
+        "output_dir": ".",
+    },
+    "source": {
+        # Which ingest flavour the export came from.  Informational for now;
+        # what actually drives ingest is the field mapping below.
+        "kind": "zotero",
+        "path": "ArtCon_from_zotero.csv",
+        # Canonical field  →  column name in the source export.
+        "fields": {
+            "key": "Key",
+            "authors": "Author",
+            "year": "Publication Year",
+            "title": "Title",
+            "journal": "Publication Title",
+            "volume": "Volume",
+            "issue": "Issue",
+            "pages": "Pages",
+            "doi": "DOI",
+            "url": "Url",
+            "abstract": "Abstract Note",
+        },
+    },
+    # Explicit per-artifact filename overrides; keys are those of
+    # ARTIFACT_TEMPLATES below.  Empty by default — the templates apply.
+    "artifacts": {},
+    "openalex": {
+        # No default: publishing one person's address as every user's API
+        # identity is exactly what this module exists to prevent.
+        "contact": None,
+        "api_key_file": "openalex_api_key.txt",
+        "api_key_env": "OPENALEX_API_KEY",
+        "request_delay": 0.1,
+        "max_retries": 6,
+    },
+    "spaces": {
+        "semantic": {
+            "base_model": "allenai/specter2_base",
+            "adapter": "allenai/specter2",
+            "batch_size": 16,
+            "max_length": 512,
+            "threshold": 0.94,
+            "viewer_min": 0.92,
+            "viewer_default": 0.93,
+            "viewer_steps": [0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98],
+        },
+        "lexical": {
+            "max_features": 20000,
+            "ngram_max": 2,
+            "min_df": 2,
+            # TF-IDF cosines sit ~1.5 orders of magnitude below SPECTER2's
+            # (~0.02 median vs ~0.91), so the lexical space carries its own
+            # thresholds throughout.
+            "threshold": 0.10,
+            "viewer_min": 0.08,
+            "viewer_default": 0.12,
+            "viewer_steps": [0.08, 0.10, 0.12, 0.15, 0.20],
+        },
+        "finetuned": {
+            "threshold": 0.94,
+            "viewer_min": 0.92,
+            "viewer_default": 0.93,
+            "viewer_steps": [0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98],
+            # Coupling-supervised LoRA fine-tuning hyperparameters.
+            "epochs": 3,
+            "learning_rate": 2e-5,
+            "batch_size": 16,
+            "max_length": 512,
+            "lora_rank": 16,
+            "lora_alpha": 32,
+            "lora_dropout": 0.1,
+            "min_coupling": 2,
+            "pool": "cls",
+            "seed": 42,
+        },
+    },
+    "keyphrases": {
+        "model": "ml6team/keyphrase-extraction-kbir-inspec",
+        "batch_size": 16,
+        "min_score": 0.5,
+    },
+    "clustering": {
+        "umap_n_components": 15,
+        "umap_min_dist": 0.0,
+        "umap_n_neighbors_embeddings": 8,
+        "umap_n_neighbors_lexical": 15,
+        "umap_n_neighbors_keywords": 15,
+        "hdbscan_min_cluster_size": 30,
+        "hdbscan_min_samples": 2,
+        "hdbscan_stance_min_cluster_size": 15,
+        "louvain_min_shared_keywords": 2,
+        "louvain_seed": 42,
+        "random_state": 42,
+    },
+    "topics": {
+        "umap_n_components": 15,
+        "umap_n_neighbors": 8,
+        "umap_min_dist": 0.0,
+        "hdbscan_min_cluster_size": 15,
+        "hdbscan_min_samples": 2,
+        "ngram_max": 2,
+        "min_df": 2,
+        "nr_topics": "auto",
+        "random_state": 42,
+    },
+    "viewer": {
+        "year_min": 1987,
+        "year_max": 2025,
+        "min_shared_keywords": 2,
+        "min_shared_refs": 3,
+        "keyword_steps": [1, 2, 3],
+        "coupling_steps": [2, 3, 5, 10],
+    },
+    "annotation": {
+        # The stance/annotation layer is opt-in: with none of these files
+        # present the exporters simply omit the controls.
+        "sources": [
+            {"name": "claude", "label": "Opus",
+             "paths": ["claude_classifications.json"]},
+            {"name": "gemini", "label": "Gemini",
+             "paths": ["gemini_classifications.json"]},
+            # Fable results come as JSONL with a different schema; the first
+            # existing path wins.
+            {"name": "fable", "label": "Fable",
+             "paths": ["fable_results.jsonl", "claude_results.jsonl"]},
+        ],
+    },
+}
+
+# Derived-artifact filenames.  ``{prefix}`` is ``[corpus].prefix`` (defaulting
+# to ``[corpus].name``).  With the ARTCON defaults these render to exactly the
+# filenames the pipeline used before this module existed.
+ARTIFACT_TEMPLATES: dict[str, str] = {
+    # Corpus tables
+    "source_with_abstracts": "",       # derived from the source filename
+    "canonical": "{prefix}.csv",
+    "openalex": "{prefix}_openalex.csv",
+    "keywords": "{prefix}_keywords.csv",
+    "clusters": "{prefix}_clusters.csv",
+    "references": "{prefix}_references.csv",
+    "coupling_npz": "{prefix}_coupling.npz",
+    "coupling_csv": "{prefix}_coupling.csv",
+    "annotations": "{prefix}_theses.csv",
+    # Representation spaces (one row order, shared by all of them)
+    "semantic_embeddings": "specter2_embeddings.npy",
+    "finetuned_embeddings": "specter2finetuned_embeddings.npy",
+    "lexical_embeddings": "tfidf_embeddings.npy",
+    "index": "specter2_index.csv",
+    "lexical_index": "tfidf_index.csv",
+    # Topic labels, per space
+    "topic_labels": "topic_labels.json",
+    "topic_labels_ft": "topic_labels_ft.json",
+    "topic_labels_lexical": "topic_labels_tfidf.json",
+    # The LoRA adapter directory `embed_specter2.py --finetuned` reads.
+    "adapter_dir": "finnedtuned_model",
+    # Where finetune_specter2.py writes a freshly trained adapter.  Deliberately
+    # NOT the same key: a training run must never overwrite the adapter the
+    # embedding step is currently reading.  Point `adapter_dir` at it once a run
+    # has produced something worth embedding with.
+    "adapter_out_dir": "specter2_finetuned",
+    # Exports
+    "graph_html": "graph.html",
+    "paper_pages_dir": "papers",
+    "viewer_entry": "index.html",
+    "resolved_config": "corpus.resolved.json",
+}
+
+# Canonical schema written by ingest, in order.
+CANONICAL_FIELDS = ["authors", "year", "title", "journal", "volume", "issue",
+                    "pages", "doi", "url", "abstract"]
+
+
+# ── Helpers ──────────────────────────────────────────────────────────────────
+
+def _deep_merge(base: dict, override: dict, path: str = "") -> dict:
+    """Recursively merge ``override`` into a copy of ``base``."""
+    out = copy.deepcopy(base)
+    for key, value in override.items():
+        here = f"{path}.{key}" if path else key
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _deep_merge(out[key], value, here)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def _slugify(text: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-")
+    return slug or "corpus"
+
+
+def _config_path_from_argv(argv: list[str] | None) -> str | None:
+    """Pick ``--config PATH`` / ``--config=PATH`` out of a command line."""
+    argv = sys.argv[1:] if argv is None else list(argv)
+    for i, token in enumerate(argv):
+        if token == "--config":
+            if i + 1 < len(argv):
+                return argv[i + 1]
+            raise ConfigError("--config requires a path argument")
+        if token.startswith("--config="):
+            return token.split("=", 1)[1]
+    return None
+
+
+def _relative_if_below_cwd(path: Path) -> str:
+    """Render an absolute path relative to the cwd when it sits underneath it.
+
+    Keeps the messages the scripts print ("Written ArtCon.csv") identical to
+    what they printed before configuration existed.
+    """
+    try:
+        rel = os.path.relpath(path, Path.cwd())
+    except ValueError:                       # different drive on Windows
+        return str(path)
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        return str(path)
+    return rel
+
+
+# ── The resolved configuration ───────────────────────────────────────────────
+
+class CorpusConfig:
+    """A resolved corpus definition.  Construct it with :func:`load_config`."""
+
+    def __init__(self, data: dict, config_path: Path | None, base_dir: Path):
+        self._data = data
+        self.config_path = config_path
+        self.base_dir = base_dir
+
+        corpus = data["corpus"]
+        self.name = str(corpus.get("name") or DEFAULTS["corpus"]["name"])
+        self.slug = str(corpus.get("slug") or _slugify(self.name))
+        self.prefix = str(corpus.get("prefix") or self.name)
+        self.output_dir = (base_dir / str(corpus.get("output_dir") or ".")).resolve()
+
+    # -- generic access -------------------------------------------------------
+
+    def get(self, dotted: str, default=None):
+        """Read a value by dotted path, e.g. ``cfg.get("spaces.lexical.min_df")``."""
+        node = self._data
+        for part in dotted.split("."):
+            if not isinstance(node, dict) or part not in node:
+                return default
+            node = node[part]
+        return default if node is None else node
+
+    def require(self, dotted: str):
+        """Like :meth:`get`, but raises :class:`ConfigError` naming a missing key."""
+        value = self.get(dotted)
+        if value is None or value == "":
+            raise ConfigError(
+                f"{self._where()}: missing required key '{dotted}'"
+            )
+        return value
+
+    def as_dict(self) -> dict:
+        return copy.deepcopy(self._data)
+
+    def _where(self) -> str:
+        return str(self.config_path) if self.config_path else "built-in defaults"
+
+    # -- paths ----------------------------------------------------------------
+
+    def input_path(self, relative: str) -> str:
+        """Resolve a user-supplied *input* path against the config directory."""
+        p = Path(relative)
+        if p.is_absolute():
+            return str(p)
+        return _relative_if_below_cwd((self.base_dir / p).resolve())
+
+    def artifact(self, key: str) -> str:
+        """Resolve a derived artifact's path under the corpus output directory."""
+        if key not in ARTIFACT_TEMPLATES:
+            raise ConfigError(f"unknown artifact key '{key}'")
+
+        override = (self.get("artifacts") or {}).get(key)
+        if override:
+            name = str(override)
+        elif key == "source_with_abstracts":
+            src = Path(self.get("source.path", DEFAULTS["source"]["path"]))
+            name = f"{src.stem}_abstracts{src.suffix or '.csv'}"
+        else:
+            name = ARTIFACT_TEMPLATES[key].format(prefix=self.prefix)
+
+        p = Path(name)
+        if p.is_absolute():
+            return str(p)
+        return _relative_if_below_cwd((self.output_dir / p).resolve())
+
+    @property
+    def source_path(self) -> str:
+        """The bibliographic export this corpus is ingested from."""
+        return self.input_path(str(self.require("source.path")))
+
+    @property
+    def output_dir_path(self) -> str:
+        return _relative_if_below_cwd(self.output_dir)
+
+    def ensure_output_dir(self) -> str:
+        os.makedirs(self.output_dir, exist_ok=True)
+        return self.output_dir_path
+
+    # -- field mapping --------------------------------------------------------
+
+    @property
+    def fields(self) -> dict[str, str]:
+        """Canonical field name → column name in the source export."""
+        return dict(self.get("source.fields") or {})
+
+    def field(self, canonical: str) -> str:
+        """Source column supplying ``canonical``.
+
+        Raises when the mapping does not declare it — a silent empty column is
+        worse than a refusal.
+        """
+        mapping = self.fields
+        if canonical not in mapping or not mapping[canonical]:
+            raise ConfigError(
+                f"{self._where()}: field mapping has no column for "
+                f"'{canonical}' (set [source.fields].{canonical})"
+            )
+        return str(mapping[canonical])
+
+    def optional_field(self, canonical: str) -> str | None:
+        value = self.fields.get(canonical)
+        return str(value) if value else None
+
+    # -- OpenAlex identity and credentials ------------------------------------
+
+    @property
+    def openalex_contact(self) -> str:
+        """Contact address sent to OpenAlex (polite pool).  No baked-in default."""
+        contact = self.get("openalex.contact")
+        if not contact:
+            raise ConfigError(
+                "OpenAlex needs a contact address: set [openalex].contact in "
+                f"{CONFIG_FILENAME} before running a stage that queries OpenAlex "
+                "(it identifies you to the API's polite pool). "
+                f"Configuration in use: {self._where()}."
+            )
+        return str(contact)
+
+    @property
+    def openalex_api_key(self) -> str | None:
+        """The API key, read from the configured env var or key file, or None.
+
+        The key itself is never stored in the configuration — only where to
+        find it — so a corpus.toml stays safe to commit.
+        """
+        env_name = self.get("openalex.api_key_env")
+        if env_name:
+            value = os.environ.get(str(env_name), "").strip()
+            if value:
+                return value
+        key_file = self.get("openalex.api_key_file")
+        if key_file:
+            try:
+                with open(self.input_path(str(key_file))) as f:
+                    value = f.read().strip()
+            except (FileNotFoundError, IsADirectoryError, PermissionError):
+                return None
+            return value or None
+        return None
+
+    def openalex_user_agent(self) -> str:
+        return f"{self.name}Pipeline/1.0 (mailto:{self.openalex_contact})"
+
+    # -- annotation sources (opt-in) ------------------------------------------
+
+    def annotation_sources(self) -> list[dict]:
+        """Externally supplied classification files that actually exist.
+
+        Each entry is ``{"name", "label", "path"}``; sources whose files are
+        absent are simply left out, which is how the feature stays optional.
+        """
+        resolved = []
+        for entry in self.get("annotation.sources") or []:
+            paths = entry.get("paths") or ([entry["path"]] if entry.get("path") else [])
+            for candidate in paths:
+                full = self.input_path(str(candidate))
+                if os.path.exists(full):
+                    resolved.append({
+                        "name": str(entry.get("name") or Path(candidate).stem),
+                        "label": str(entry.get("label")
+                                     or str(entry.get("name", "")).title()),
+                        "path": full,
+                    })
+                    break
+        return resolved
+
+    # -- provenance -----------------------------------------------------------
+
+    def record_resolved(self) -> str:
+        """Write the resolved configuration next to the outputs it produced."""
+        target = self.artifact("resolved_config")
+        payload = {
+            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "config_file": str(self.config_path) if self.config_path else None,
+            "corpus": {"name": self.name, "slug": self.slug, "prefix": self.prefix,
+                       "output_dir": self.output_dir_path},
+            "resolved": self.as_dict(),
+        }
+        os.makedirs(self.output_dir, exist_ok=True)
+        tmp = target + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False, default=str)
+        os.replace(tmp, target)
+        return target
+
+    def __repr__(self) -> str:                                   # pragma: no cover
+        return (f"CorpusConfig(name={self.name!r}, "
+                f"config={self._where()!r}, out={self.output_dir_path!r})")
+
+
+# ── Loading ──────────────────────────────────────────────────────────────────
+
+def find_config(path: str | os.PathLike | None = None,
+                argv: list[str] | None = None,
+                cwd: str | os.PathLike | None = None) -> Path | None:
+    """Locate the configuration file, or return None to use built-in defaults."""
+    explicit = path if path is not None else _config_path_from_argv(argv)
+    if explicit is None:
+        explicit = os.environ.get(CONFIG_ENV_VAR) or None
+
+    root = Path(cwd) if cwd is not None else Path.cwd()
+
+    if explicit:
+        candidate = Path(explicit)
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        if not candidate.is_file():
+            raise ConfigError(f"{candidate}: configuration file not found")
+        return candidate
+
+    default = root / CONFIG_FILENAME
+    return default if default.is_file() else None
+
+
+def load_config(path: str | os.PathLike | None = None,
+                argv: list[str] | None = None,
+                cwd: str | os.PathLike | None = None) -> CorpusConfig:
+    """Resolve the corpus configuration.  Raises :class:`ConfigError` on any problem."""
+    config_path = find_config(path, argv=argv, cwd=cwd)
+
+    if config_path is None:
+        base_dir = Path(cwd) if cwd is not None else Path.cwd()
+        return CorpusConfig(copy.deepcopy(DEFAULTS), None, base_dir.resolve())
+
+    try:
+        with open(config_path, "rb") as f:
+            user = tomllib.load(f)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{config_path}: invalid TOML — {exc}") from exc
+    except OSError as exc:
+        raise ConfigError(f"{config_path}: cannot be read — {exc}") from exc
+
+    if not isinstance(user, dict):                               # pragma: no cover
+        raise ConfigError(f"{config_path}: top level must be a table")
+
+    unknown = sorted(set(user) - set(DEFAULTS))
+    if unknown:
+        print(f"  warning: {config_path}: ignoring unknown section(s): "
+              f"{', '.join(unknown)}", file=sys.stderr)
+
+    merged = _deep_merge(DEFAULTS, user)
+    # The field mapping is replaced, never merged: a config that maps ten fields
+    # and omits the eleventh must fail the guard below, not silently inherit the
+    # default export's column name for it.
+    declared_fields = (user.get("source") or {}).get("fields")
+    if declared_fields is not None:
+        merged["source"]["fields"] = copy.deepcopy(declared_fields)
+    cfg = CorpusConfig(merged, config_path, config_path.parent.resolve())
+
+    # A configuration file must say what it is a configuration *for*.  Every
+    # other key falls back to a default; this one cannot.
+    if not (user.get("source") or {}).get("path"):
+        raise ConfigError(f"{config_path}: missing required key 'source.path'")
+
+    missing_fields = [f for f in CANONICAL_FIELDS if not cfg.fields.get(f)]
+    if missing_fields:
+        raise ConfigError(
+            f"{config_path}: field mapping is missing "
+            f"{', '.join(f'[source.fields].{f}' for f in missing_fields)}"
+        )
+
+    return cfg
+
+
+_CACHE: dict[tuple, CorpusConfig] = {}
+
+
+def load_or_exit(path: str | os.PathLike | None = None) -> CorpusConfig:
+    """Script entry point: resolve the configuration or exit non-zero.
+
+    Called at import time by every pipeline script, so an unusable
+    configuration stops the run before a single byte is written.
+    """
+    key = (str(path) if path else None, os.getcwd(), tuple(sys.argv[1:]))
+    if key in _CACHE:
+        return _CACHE[key]
+    try:
+        cfg = load_config(path)
+    except ConfigError as exc:
+        print(f"configuration error: {exc}", file=sys.stderr)
+        raise SystemExit(2)
+    _CACHE[key] = cfg
+    return cfg
+
+
+def add_config_argument(parser) -> None:
+    """Register ``--config`` so every converted script documents and accepts it.
+
+    Also switches the parser off prefix matching.  The configuration is resolved
+    at import time by scanning ``sys.argv`` for the exact flag, so an
+    abbreviation argparse would happily accept (``--conf other.toml``) would be
+    ignored by the resolver and the script would silently run against the
+    defaults.  Refusing abbreviations keeps the two in step.
+    """
+    parser.allow_abbrev = False
+    parser.add_argument(
+        "--config", metavar="PATH", default=None,
+        help=f"corpus configuration file (default: ./{CONFIG_FILENAME} if present)")
+
+
+def fail(message: str) -> None:
+    """Refuse to run a stage, non-zero, before doing any work."""
+    print(f"error: {message}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+if __name__ == "__main__":                                       # pragma: no cover
+    # `uv run python3 corpus_config.py` prints what the pipeline would use.
+    cfg = load_or_exit()
+    print(f"configuration: {cfg._where()}")
+    print(f"corpus:        {cfg.name} (slug {cfg.slug}, prefix {cfg.prefix})")
+    print(f"output dir:    {cfg.output_dir_path}")
+    print(f"source:        {cfg.source_path}")
+    print("artifacts:")
+    for artifact_key in ARTIFACT_TEMPLATES:
+        print(f"  {artifact_key:24s} {cfg.artifact(artifact_key)}")
+    contact = cfg.get("openalex.contact")
+    print(f"openalex contact: {contact or '(not configured — network stages refuse)'}")
