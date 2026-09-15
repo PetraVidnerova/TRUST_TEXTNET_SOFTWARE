@@ -199,7 +199,28 @@ def fmt(value, kind):
     return f"{value:.4f}" if kind == "f4" else f"{int(value)}"
 
 
-def render_text(data, sim_threshold, coupling_min, tfidf_threshold):
+def _coverage_note(n_coupling, n_emb):
+    """Describe coupling/embedding coverage. Empty when the two agree.
+
+    Derived from the loaded matrices rather than hardcoded, so it cannot go
+    stale when the corpus or the coupling matrix is regenerated.
+    """
+    if n_coupling == n_emb:
+        return ""
+    if n_coupling > n_emb:
+        return (f"Note: the coupling matrix covers {n_coupling} papers while the embeddings "
+                f"cover only {n_emb}; the comparison uses the first {n_emb} coupling rows.")
+    missing = n_emb - n_coupling
+    papers = "paper" if missing == 1 else "papers"
+    appear = "appears" if missing == 1 else "appear"
+    node = "node" if missing == 1 else "nodes"
+    return (f"Note: coupling covers {n_coupling} papers vs. {n_emb} embeddings; coupling node i "
+            f"is aligned with embedding row i (as in the viewer), so the {missing} {papers} "
+            f"without coupling data {appear} as {'an isolated ' + node if missing == 1 else 'isolated ' + node} "
+            f"in the coupling column.")
+
+
+def render_text(data, sim_threshold, coupling_min, tfidf_threshold, n_coupling, n_emb):
     W = 12
     head = f"{'Metric':42s}" + "".join(f"{lbl:>{W}s}" for _, lbl in COLS)
     lines = [head, "-" * len(head)]
@@ -210,14 +231,14 @@ def render_text(data, sim_threshold, coupling_min, tfidf_threshold):
               f"Thresholds: embeddings/fine-tuned at cosine similarity >= {sim_threshold}; "
               f"TF-IDF at cosine similarity >= {tfidf_threshold}; "
               f"coupling at >= {coupling_min} shared references.",
-              "'--' = not applicable (coupling graph has no cosine-similarity space).",
-              "Note: coupling covers 696 papers vs. 704 embeddings; coupling node i is aligned",
-              "with embedding row i (as in the viewer), so the 8 papers without coupling data",
-              "appear as isolated nodes in the coupling column."]
+              "'--' = not applicable (coupling graph has no cosine-similarity space)."]
+    note = _coverage_note(n_coupling, n_emb)
+    if note:
+        lines.append(note)
     return "\n".join(lines)
 
 
-def render_latex(data, sim_threshold, coupling_min, tfidf_threshold):
+def render_latex(data, sim_threshold, coupling_min, tfidf_threshold, n_coupling, n_emb):
     colspec = "l" + "r" * len(COLS)
     header = "Metric & " + " & ".join(lbl for _, lbl in COLS) + r" \\"
     out = [
@@ -232,9 +253,8 @@ def render_latex(data, sim_threshold, coupling_min, tfidf_threshold):
         r"`Complete graph' rows require a cosine vector space and are not applicable to the "
         r"coupling graph. Silhouette and Davies--Bouldin score each graph's Louvain communities "
         r"in its embedding space (the coupling communities in the original SPECTER2 space). "
-        r"Note: the coupling matrix covers 696 papers while the embeddings cover 704; "
-        r"coupling node $i$ is aligned with embedding row $i$ (as in the interactive viewer), "
-        r"so the 8 papers without coupling data appear as isolated nodes in the coupling column.}",
+        + _coverage_note(n_coupling, n_emb).replace("node i", "node $i$").replace("row i", "row $i$")
+        + "}",
         r"\label{tab:graph-comparison}",
         rf"\begin{{tabular}}{{{colspec}}}",
         r"\hline",
@@ -314,14 +334,17 @@ def main():
         "coupling": column_for_coupling(mat, args.coupling_min, emb_o, args.resolution, args.seed),
     }
 
-    text = render_text(data, args.sim_threshold, args.coupling_min, args.tfidf_threshold)
+    n_coupling, n_emb = mat.shape[0], emb_o.shape[0]
+    text = render_text(data, args.sim_threshold, args.coupling_min, args.tfidf_threshold,
+                       n_coupling, n_emb)
     print("\n" + text + "\n")
 
     with open(args.txt, "w") as f:
         f.write(text + "\n")
     print(f"Wrote {args.txt}")
     with open(args.tex, "w") as f:
-        f.write(render_latex(data, args.sim_threshold, args.coupling_min, args.tfidf_threshold) + "\n")
+        f.write(render_latex(data, args.sim_threshold, args.coupling_min, args.tfidf_threshold,
+                             n_coupling, n_emb) + "\n")
     print(f"Wrote {args.tex}")
     render_png(data, args.png)
 
