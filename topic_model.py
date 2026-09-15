@@ -8,7 +8,8 @@ Pipeline:
     → c-TF-IDF on abstracts → topic labels
 
 Output:
-    the configured "clusters" artifact — adds column  cluster_topic
+    the configured "clusters" artifact — carries paper_id through and adds
+                           column  cluster_topic
                            (−1 = noise/no abstract), or cluster_topic_ft /
                            cluster_topic_tfidf for the other spaces
     the matching "topic_labels*" artifact — {topic_id: "label string"}
@@ -33,8 +34,12 @@ from hdbscan import HDBSCAN
 from sklearn.feature_extraction.text import CountVectorizer
 
 import corpus_config
+import paper_identity
 
 CFG = corpus_config.load_or_exit()
+
+# Identifiers are opaque strings; pandas would coerce a numeric one to a number.
+ID_DTYPE = {paper_identity.ID_COLUMN: str}
 
 EMBEDDINGS_FILE    = CFG.artifact("semantic_embeddings")
 EMBEDDINGS_FT_FILE = CFG.artifact("finetuned_embeddings")
@@ -87,9 +92,32 @@ def main():
     print(f"  Embeddings: {emb_file}")
     embeddings = np.load(emb_file)
     abs_file = THESES_FILE if os.path.exists(THESES_FILE) else CANONICAL_FILE
-    df = pd.read_csv(abs_file).fillna("")
+    df = pd.read_csv(abs_file, dtype=ID_DTYPE).fillna("")
     docs = [str(r) if str(r).strip() else "" for r in df["abstract"]]
     print(f"  {len(docs)} documents, {sum(1 for d in docs if not d.strip())} without abstract")
+
+    # The abstracts come from their own table but the embeddings are addressed
+    # by index row order, so the two must be the same papers in the same order
+    # before a document can be paired with a vector at all.
+    align = paper_identity.verify_alignment_with_index(
+        df.to_dict("records"), CFG, table=abs_file)
+
+    # BERTopic's UMAP and HDBSCAN are order-sensitive in the same way
+    # cluster_papers.py's are, and the topic numbering feeds the label file, so
+    # the fit runs in canonical identifier order and the assignments are put
+    # back into table order afterwards.
+    order = paper_identity.CanonicalOrder(
+        df[paper_identity.ID_COLUMN]
+        if paper_identity.ID_COLUMN in df.columns and not align else [])
+    if order.usable:
+        print(f"  fitting in canonical {paper_identity.ID_COLUMN} order")
+    else:
+        for problem in align:
+            print(f"  warning: {problem}")
+        print(f"  warning: {abs_file} carries no verified "
+              f"{paper_identity.ID_COLUMN} — topics fall back to row order, so "
+              "they depend on the order the corpus was ingested in; run "
+              "migrate_identity.py to attach identifiers")
 
     print("Fitting BERTopic…")
     vectorizer = CountVectorizer(
@@ -106,7 +134,12 @@ def main():
         verbose=True,
         nr_topics=CFG.get("topics.nr_topics", "auto"),
     )
-    topics, _ = topic_model.fit_transform(docs, embeddings=embeddings)
+    try:
+        topics, _ = topic_model.fit_transform(order.reorder(docs),
+                                              embeddings=order.apply(embeddings))
+        topics = order.restore(topics)
+    except paper_identity.IdentityError as exc:
+        corpus_config.fail(str(exc))
 
     topic_info = topic_model.get_topic_info()
     print("\nTopics found:")
@@ -135,11 +168,48 @@ def main():
 
     # Merge into clusters CSV
     if pd.io.common.file_exists(CLUSTERS_FILE):
-        clusters_df = pd.read_csv(CLUSTERS_FILE)
+        clusters_table = CLUSTERS_FILE
     else:
-        clusters_df = pd.read_csv(INDEX_FILE)
+        clusters_table = INDEX_FILE
+    clusters_df = pd.read_csv(clusters_table, dtype=ID_DTYPE)
 
-    clusters_df[cluster_col] = topics
+    # Carry identity through, so the topic column lands on the paper it belongs
+    # to rather than on a row number.
+    clusters_df, how, problems = paper_identity.ensure_frame_identity(
+        clusters_df, CFG, table=clusters_table)
+    if how not in (None, "present"):
+        print(f"  attached {paper_identity.ID_COLUMN} from {how}")
+
+    ID = paper_identity.ID_COLUMN
+    can_join = (not problems and not align
+                and ID in clusters_df.columns and ID in df.columns)
+
+    if can_join:
+        # Join on the identifier, not on position: the abstracts table and the
+        # cluster table are two files, and a row count that happens to agree is
+        # not evidence that row i of one is row i of the other.
+        by_id = dict(zip((str(v).strip() for v in df[ID]), topics))
+        target = [str(v).strip() for v in clusters_df[ID]]
+        unknown = [pid for pid in target if pid not in by_id]
+        if unknown:
+            corpus_config.fail(
+                f"{len(unknown)} of {len(target)} papers in {clusters_table} "
+                f"have no topic assignment (first: {unknown[0]!r}) — it and "
+                f"{abs_file} describe different corpora; re-run the pipeline "
+                "from ingest")
+        clusters_df[cluster_col] = [by_id[pid] for pid in target]
+    else:
+        for problem in problems:
+            print(f"  warning: {problem}")
+        if len(clusters_df) != len(topics):
+            corpus_config.fail(
+                f"{clusters_table} has {len(clusters_df)} rows but {abs_file} "
+                f"produced {len(topics)} topic assignments — the two tables "
+                "describe different corpora; re-run the pipeline from ingest")
+        print(f"  warning: no verified {ID} on both sides — merging "
+              f"{cluster_col} by row position, as before identity existed")
+        clusters_df[cluster_col] = topics
+
     clusters_df.to_csv(CLUSTERS_FILE, index=False)
     print(f"Written {CLUSTERS_FILE}  (added {cluster_col} column)")
 

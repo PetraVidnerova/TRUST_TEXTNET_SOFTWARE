@@ -14,34 +14,51 @@ third graph type alongside the original and fine-tuned SPECTER2 graphs.
 Defaults for the vectoriser come from [spaces.lexical] in the corpus
 configuration; the command-line flags override them for a single run.
 
+Use --index-only to (re)write just the index CSV from the corpus table: it is a
+projection of those rows, so no array is read or written. An index already on
+disk is verified row-for-row on title and DOI first and the run stops on any
+mismatch, because the array beside it is addressed by row order.
+
 Usage:
     uv run python3 embed_tfidf.py
     uv run python3 embed_tfidf.py --max-features 20000 --ngram-max 2
+    uv run python3 embed_tfidf.py --index-only
     uv run python3 embed_tfidf.py --config other_corpus.toml
 """
 import argparse
-import csv
-import os
 import numpy as np
-from sklearn.feature_extraction.text import TfidfVectorizer
 
 import corpus_config
+import paper_identity
 
 CFG = corpus_config.load_or_exit()
 
-INPUT      = CFG.artifact("openalex")   # falls back to the canonical CSV
-FALLBACK   = CFG.artifact("canonical")
 OUTPUT_NPY = CFG.artifact("lexical_embeddings")
 OUTPUT_IDX = CFG.artifact("lexical_index")
 
 
 def load_rows():
-    path = INPUT if os.path.exists(INPUT) else FALLBACK
+    """The corpus table to embed — one rule, shared with embed_specter2.py."""
+    try:
+        rows, path = paper_identity.corpus_rows(CFG)
+    except paper_identity.IdentityError as exc:
+        corpus_config.fail(str(exc))
     print(f"Loading entries from {path}…")
-    with open(path, encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
     print(f"  {len(rows)} entries loaded")
     return rows
+
+
+def write_index(rows, *, verify):
+    """Write the index CSV: row_index → paper_id → entry metadata.
+
+    Same schema and same rule as the semantic index — the two are
+    interchangeable by design. ``verify`` only on the --index-only path, where
+    the array is not rewritten alongside it.
+    """
+    try:
+        return paper_identity.build_index(OUTPUT_IDX, rows, verify=verify)
+    except paper_identity.IdentityError as exc:
+        corpus_config.fail(str(exc))
 
 
 def main():
@@ -57,10 +74,19 @@ def main():
     ap.add_argument("--min-df", type=int,
                     default=int(CFG.get("spaces.lexical.min_df", 2)),
                     help="Ignore terms appearing in fewer than this many docs (default 2)")
+    ap.add_argument("--index-only", action="store_true",
+                    help=f"rebuild {OUTPUT_IDX} from the corpus table and stop: "
+                         "no embedding array is read or written")
     args = ap.parse_args()
 
     CFG.ensure_output_dir()
     rows = load_rows()
+
+    if args.index_only:
+        rebuilt = write_index(rows, verify=True)
+        print(f"Written {OUTPUT_IDX} — {len(rebuilt)} rows, "
+              "no embedding array touched")
+        return
 
     # Same text SPECTER2 sees: title + abstract (here joined with a space, since
     # TF-IDF is order-insensitive and has no SEP token).
@@ -71,13 +97,10 @@ def main():
     n_empty = sum(1 for t in texts if not t)
     print(f"  {n_empty} entries with empty title+abstract")
 
-    # Write index CSV (identical schema to specter2_index.csv for interchangeability)
-    index_fields = ["row_index", "authors", "year", "title", "doi", "openalex_id"]
-    with open(OUTPUT_IDX, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=index_fields, extrasaction="ignore")
-        writer.writeheader()
-        for i, row in enumerate(rows):
-            writer.writerow({"row_index": i, **row})
+    # Write index CSV (identical schema to the semantic index, for interchangeability)
+    write_index(rows, verify=False)
+
+    from sklearn.feature_extraction.text import TfidfVectorizer
 
     print(f"Fitting TF-IDF (max_features={args.max_features}, "
           f"ngram_range=(1,{args.ngram_max}), min_df={args.min_df})…")

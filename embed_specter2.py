@@ -10,25 +10,28 @@ to the configured "finetuned_embeddings" artifact, the file the clustering and
 topic steps expect. The adapter directory is a single configuration key, shared
 with finetune_specter2.py, so the writer and reader cannot disagree about it.
 
+Use --index-only to (re)write just the index CSV from the corpus table: it is a
+projection of those rows, so no model is loaded, no GPU is needed and no array is
+read or written. An index already on disk is verified row-for-row on title and
+DOI first and the run stops on any mismatch, because the arrays beside it are
+addressed by row order.
+
 Usage:
     uv run python3 embed_specter2.py
     uv run python3 embed_specter2.py --finetuned
+    uv run python3 embed_specter2.py --index-only
     uv run python3 embed_specter2.py --config other_corpus.toml
 """
 import argparse
-import csv
+
 import numpy as np
-import torch
 from tqdm import tqdm
-from transformers import AutoTokenizer
-from adapters import AutoAdapterModel
 
 import corpus_config
+import paper_identity
 
 CFG = corpus_config.load_or_exit()
 
-INPUT         = CFG.artifact("openalex")   # falls back to the canonical CSV
-FALLBACK      = CFG.artifact("canonical")
 OUTPUT_NPY    = CFG.artifact("semantic_embeddings")
 OUTPUT_NPY_FT = CFG.artifact("finetuned_embeddings")
 OUTPUT_IDX    = CFG.artifact("index")
@@ -40,6 +43,12 @@ FT_ADAPTER    = CFG.artifact("adapter_dir")  # fine-tuned LoRA adapter directory
 
 
 def load_model(finetuned=False):
+    # torch and the model libraries are imported here, not at module scope, so
+    # --index-only needs neither them nor a model download.
+    import torch
+    from transformers import AutoTokenizer
+    from adapters import AutoAdapterModel
+
     tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL)
     model = AutoAdapterModel.from_pretrained(BASE_MODEL)
     if finetuned:
@@ -56,16 +65,33 @@ def load_model(finetuned=False):
 
 
 def load_rows():
-    import os
-    path = INPUT if os.path.exists(INPUT) else FALLBACK
+    """The corpus table to embed — one rule, shared with embed_tfidf.py."""
+    try:
+        rows, path = paper_identity.corpus_rows(CFG)
+    except paper_identity.IdentityError as exc:
+        corpus_config.fail(str(exc))
     print(f"Loading entries from {path}...")
-    with open(path, encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
     print(f"  {len(rows)} entries loaded")
     return rows
 
 
+def write_index(rows, *, verify):
+    """Write the index CSV: row_index → paper_id → entry metadata.
+
+    ``verify`` only on the --index-only path: there the array is left alone and
+    so must stay aligned with the index being replaced. A full embed writes both
+    from the same rows and cannot misalign them, so it must not refuse a corpus
+    that has legitimately gained or lost a paper.
+    """
+    try:
+        return paper_identity.build_index(OUTPUT_IDX, rows, verify=verify)
+    except paper_identity.IdentityError as exc:
+        corpus_config.fail(str(exc))
+
+
 def encode_batch(texts, tokenizer, model, device):
+    import torch
+
     inputs = tokenizer(
         texts,
         padding=True,
@@ -87,11 +113,23 @@ def main():
     parser.add_argument("--finetuned", action="store_true",
                         help=f"embed with the fine-tuned LoRA adapter in {FT_ADAPTER}/ "
                              f"and write to {OUTPUT_NPY_FT}")
+    parser.add_argument("--index-only", action="store_true",
+                        help=f"rebuild {OUTPUT_IDX} from the corpus table and stop: "
+                             "no model is loaded and no embedding array is read "
+                             "or written")
     args = parser.parse_args()
 
     output_npy = OUTPUT_NPY_FT if args.finetuned else OUTPUT_NPY
 
     CFG.ensure_output_dir()
+
+    if args.index_only:
+        rows = load_rows()
+        rebuilt = write_index(rows, verify=True)
+        print(f"Written {OUTPUT_IDX} — {len(rebuilt)} rows, "
+              "no embedding array touched")
+        return
+
     tokenizer, model, device = load_model(finetuned=args.finetuned)
     rows = load_rows()
 
@@ -102,12 +140,7 @@ def main():
     ]
 
     # Write index CSV
-    index_fields = ["row_index", "authors", "year", "title", "doi", "openalex_id"]
-    with open(OUTPUT_IDX, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=index_fields, extrasaction="ignore")
-        writer.writeheader()
-        for i, row in enumerate(rows):
-            writer.writerow({"row_index": i, **row})
+    write_index(rows, verify=False)
 
     # Encode in batches
     all_embeddings = []

@@ -27,7 +27,10 @@ kind = "zotero"
 
 # How this export's columns map onto the canonical schema.  Change these and
 # a Scopus, Web of Science or Dimensions export ingests with no code change.
-# `key` is the stable per-paper identifier external annotations join on.
+# Every canonical field must be mapped, `key` included: it is the stable
+# per-paper identifier that is assigned at ingest, carried through every derived
+# table as the `paper_id` column, names the per-paper HTML page and is what
+# external annotation files join on.  Ingest refuses a corpus without it.
 [source.fields]
 key      = "Key"
 authors  = "Author"

@@ -5,14 +5,22 @@ Which export is read, which columns supply which canonical field, and where the
 result is written all come from the corpus configuration (see corpus_config.py);
 nothing here is specific to any one corpus or reference manager.
 
+This is also where every paper's identity is established.  The source column
+named by [source.fields].key becomes the canonical `paper_id` column, which
+travels with the paper through the index, the cluster table and the exports.  A
+row with no identifier, or two rows sharing one, stops the run: the alternative
+is to fall back on row position, and a position is not an identity.
+
 Usage:
     uv run python3 csv2csv.py
     uv run python3 csv2csv.py --config other_corpus.toml
 """
 import argparse
 import csv
+import os
 
 import corpus_config
+import paper_identity
 
 CFG = corpus_config.load_or_exit()
 
@@ -34,24 +42,51 @@ def main():
     corpus_config.add_config_argument(parser)
     parser.parse_args()
 
-    import os
     source = ZOTERO_IN if os.path.exists(ZOTERO_IN) else CFG.source_path
     if not os.path.exists(source):
         corpus_config.fail(
             f"source export not found: {source} "
             "(set [source].path in the corpus configuration)")
 
-    mapping = {field: CFG.field(field) for field in FIELDS}
+    try:
+        mapping = {field: CFG.field(field) for field in FIELDS}
+    except corpus_config.ConfigError as exc:
+        # Most importantly [source.fields].key: without it there is no identity
+        # to assign, and ingest must refuse rather than number the rows.
+        corpus_config.fail(str(exc))
+
+    id_column = mapping[corpus_config.PAPER_ID_FIELD]
 
     print(f"Reading {source}...")
     with open(source, newline="", encoding="utf-8-sig") as fin:
         reader = csv.DictReader(fin)
+        # The identifier column is the one whose absence cannot be a warning:
+        # without it every row would come out blank and the refusal below would
+        # blame the rows rather than the mapping.
+        if reader.fieldnames and id_column not in reader.fieldnames:
+            corpus_config.fail(
+                f"{source}: no column {id_column!r} — it is mapped as "
+                f"[source.fields].key and supplies every paper's identifier. "
+                f"The export's columns are: {', '.join(reader.fieldnames)}")
         missing = [f for f in FIELDS
                    if reader.fieldnames and mapping[f] not in reader.fieldnames]
         if missing:
             print("  warning: source has no column for "
                   + ", ".join(f"{f} ({mapping[f]!r})" for f in missing))
-        rows = [convert(r, mapping) for r in reader]
+        rows, lines = [], []
+        for raw in reader:
+            rows.append(convert(raw, mapping))
+            # The real file line, not row number + 2: an abstract containing a
+            # newline makes one record span several lines.
+            lines.append(reader.line_num)
+
+    # Identity first: nothing is written until every paper has a unique one.
+    try:
+        ids = paper_identity.validate_ids(rows, source_column=id_column,
+                                          lines=lines)
+    except paper_identity.IdentityError as exc:
+        corpus_config.fail(f"{source}: {exc}")
+    print(f"  {len(set(ids))} unique identifiers from column {id_column!r}")
 
     CFG.ensure_output_dir()
     with open(CSV_OUT, "w", newline="", encoding="utf-8") as fout:

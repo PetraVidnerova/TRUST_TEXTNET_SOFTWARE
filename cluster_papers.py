@@ -15,7 +15,10 @@ similarity threshold: lexical and semantic cosines live roughly 1.5 orders of
 magnitude apart.
 
 Output: the configured "clusters" artifact, with one cluster_* column per
-method that has been run (−1 = noise).
+method that has been run (−1 = noise).  The table carries each paper's
+`paper_id` through from the index, so downstream joins are by identity; row
+order still addresses the embedding arrays, and is checked against the index
+before anything is written.
 
 Usage:
     uv run python3 cluster_papers.py               # all methods
@@ -38,6 +41,7 @@ import hdbscan
 from collections import Counter
 
 import corpus_config
+import paper_identity
 
 CFG = corpus_config.load_or_exit()
 
@@ -76,6 +80,39 @@ THESIS_KEYS = [
 ]
 STANCE_ENC = {"supports": 1, "opposes": -1, "neutral": 0}
 
+# Identifiers are opaque strings. Read them as such: pandas would turn a purely
+# numeric one into an int ("0012345" → 12345) or, with any blank in the column,
+# into a float, and every downstream join on it would then miss.
+ID_DTYPE = {paper_identity.ID_COLUMN: str}
+
+
+def read_id_table(path):
+    return pd.read_csv(path, dtype=ID_DTYPE)
+
+
+def check_donor(df, path, order):
+    """Refuse a feature table that is not this corpus in this order.
+
+    The canonical order is built from the index/cluster table, but the keyword
+    and stance matrices come from their own CSVs. If one of those is in a
+    different row order, permuting it by this order scrambles the features
+    rather than merely offsetting them — a length check cannot see that, so the
+    identifiers are compared position by position.
+    """
+    if not order.usable:
+        return
+    if paper_identity.ID_COLUMN not in df.columns:
+        raise paper_identity.IdentityError(
+            f"{path} carries no {paper_identity.ID_COLUMN!r} column, so it "
+            "cannot be confirmed to describe the same papers in the same order "
+            "as the corpus table — run migrate_identity.py")
+    problems = paper_identity.compare_id_sequences(
+        [str(v or "").strip() for v in df[paper_identity.ID_COLUMN]],
+        order.paper_ids, left=path, right="the corpus table")
+    if problems:
+        raise paper_identity.IdentityError(paper_identity.describe_problems(
+            problems, f"{path} is not aligned with the corpus table"))
+
 
 def load_embeddings():
     print("Loading SPECTER2 embeddings…")
@@ -101,7 +138,7 @@ def load_tfidf_embeddings():
 def load_keyword_tfidf():
     from sklearn.feature_extraction.text import TfidfVectorizer
     print("Building TF-IDF matrix from keywords…")
-    df = pd.read_csv(KEYWORDS_FILE)
+    df = read_id_table(KEYWORDS_FILE)
     docs = [
         " ".join(
             k.strip().lower().replace(" ", "_")
@@ -113,22 +150,28 @@ def load_keyword_tfidf():
     mat = vec.fit_transform(docs).toarray().astype(np.float32)
     n_empty = sum(1 for d in docs if not d.strip())
     print(f"  {mat.shape[0]} papers × {mat.shape[1]} keyword features  ({n_empty} with no keywords)")
-    return mat, NN_KEYWORDS  # n_neighbors tuned for keyword space
+    return mat, NN_KEYWORDS, df  # n_neighbors tuned for keyword space
 
 
 def load_stance():
     print("Building stance matrix from thesis classifications…")
-    df = pd.read_csv(THESES_FILE)
+    df = read_id_table(THESES_FILE)
     mat = np.array([
         [STANCE_ENC.get(str(df.iloc[i][k + "__stance"]), 0) for k in THESIS_KEYS]
         for i in range(len(df))
     ], dtype=np.float32)
     print(f"  {mat.shape[0]} papers × {mat.shape[1]} stance features")
-    return mat   # no n_neighbors — will cluster directly without UMAP
+    return mat, df   # no n_neighbors — will cluster directly without UMAP
 
 
-def run_clustering(matrix, n_neighbors, name):
-    """UMAP → HDBSCAN for high-dimensional feature spaces."""
+def run_clustering(matrix, n_neighbors, name, order):
+    """UMAP → HDBSCAN for high-dimensional feature spaces.
+
+    Runs in canonical order so the result depends on which papers are in the
+    corpus, not on the order they were ingested in.  The order is passed in
+    rather than read from module state, so calling this directly cannot quietly
+    get row-order behaviour instead.
+    """
     print(f"UMAP reduction for {name} (n_neighbors={n_neighbors})…")
     reducer = umap.UMAP(
         n_components=UMAP_N_COMPONENTS,
@@ -137,16 +180,35 @@ def run_clustering(matrix, n_neighbors, name):
         metric="cosine",
         random_state=UMAP_RANDOM_STATE,
     )
-    reduced = reducer.fit_transform(matrix)
-    return _hdbscan(reduced, name, min_cluster_size=HDBSCAN_MIN_CLUSTER_SIZE)
+    reduced = reducer.fit_transform(order.apply(matrix))
+    labels = _hdbscan(reduced, name, min_cluster_size=HDBSCAN_MIN_CLUSTER_SIZE)
+    return order.restore(labels)
 
 
-def _louvain_on_graph(G, n_nodes):
-    """Run Louvain on a pre-built graph, collapse singletons to noise."""
+def _louvain_on_graph(G, n_nodes, order):
+    """Run Louvain on a pre-built graph, collapse singletons to noise.
+
+    The graph is rebuilt with both its nodes *and its edges* in canonical order.
+    Nodes alone are not enough: networkx stores each node's adjacency in
+    insertion order and Louvain breaks an equal modularity gain by the
+    first-seen neighbour, so on an integer-weighted graph — the keyword
+    co-occurrence graph, whose weights are shared-keyword counts — ties are
+    common and the partition still moved with the ingest order.  Edges keep
+    their table-row endpoints, so the labels returned are indexed by table row.
+    """
     import networkx as nx
     from networkx.algorithms.community import louvain_communities
-    communities = louvain_communities(G, weight="weight", seed=LOUVAIN_SEED)
-    communities = sorted(communities, key=len, reverse=True)
+    ordered = nx.Graph()
+    ordered.add_nodes_from(order.nodes(n_nodes))
+    ordered.add_edges_from(sorted(
+        ((u, v, data) for u, v, data in G.edges(data=True)),
+        key=lambda e: sorted((order.rank(e[0]), order.rank(e[1])))))
+    communities = louvain_communities(ordered, weight="weight", seed=LOUVAIN_SEED)
+    # Largest first, and among equal sizes the one whose first paper comes first
+    # canonically — so community numbers are a function of the corpus too.
+    communities = sorted(
+        communities,
+        key=lambda c: (-len(c), min(order.rank(n) for n in c)))
     real    = [c for c in communities if len(c) > 1]
     n_noise = sum(len(c) for c in communities if len(c) == 1)
     labels  = [-1] * n_nodes
@@ -160,7 +222,7 @@ def _louvain_on_graph(G, n_nodes):
     return labels
 
 
-def run_louvain_embeddings():
+def run_louvain_embeddings(order):
     """Louvain on cosine-similarity graph (SPECTER2 embeddings)."""
     import networkx as nx
     from sklearn.metrics.pairwise import cosine_similarity
@@ -177,10 +239,10 @@ def run_louvain_embeddings():
     for i, j, w in zip(i_idx[mask], j_idx[mask], sims[mask]):
         G.add_edge(int(i), int(j), weight=float(w))
     print(f"  {G.number_of_edges()} edges")
-    return _louvain_on_graph(G, len(embeddings))
+    return _louvain_on_graph(G, len(embeddings), order)
 
 
-def run_louvain_embeddings_ft():
+def run_louvain_embeddings_ft(order):
     """Louvain on cosine-similarity graph (fine-tuned SPECTER2 embeddings)."""
     import networkx as nx
     from sklearn.metrics.pairwise import cosine_similarity
@@ -197,10 +259,10 @@ def run_louvain_embeddings_ft():
     for i, j, w in zip(i_idx[mask], j_idx[mask], sims[mask]):
         G.add_edge(int(i), int(j), weight=float(w))
     print(f"  {G.number_of_edges()} edges")
-    return _louvain_on_graph(G, len(embeddings))
+    return _louvain_on_graph(G, len(embeddings), order)
 
 
-def run_louvain_tfidf():
+def run_louvain_tfidf(order):
     """Louvain on cosine-similarity graph (TF-IDF embeddings)."""
     import networkx as nx
     from sklearn.metrics.pairwise import cosine_similarity
@@ -217,15 +279,16 @@ def run_louvain_tfidf():
     for i, j, w in zip(i_idx[mask], j_idx[mask], sims[mask]):
         G.add_edge(int(i), int(j), weight=float(w))
     print(f"  {G.number_of_edges()} edges")
-    return _louvain_on_graph(G, len(embeddings))
+    return _louvain_on_graph(G, len(embeddings), order)
 
 
-def run_louvain_keywords():
+def run_louvain_keywords(order):
     """Louvain on keyword co-occurrence graph."""
     import networkx as nx
     min_shared = LOUVAIN_MIN_SHARED_KW
     print("Louvain (keywords): loading keywords…")
-    df = pd.read_csv(KEYWORDS_FILE)
+    df = read_id_table(KEYWORDS_FILE)
+    check_donor(df, KEYWORDS_FILE, order)
     kw_sets = [
         set(k.strip().lower() for k in str(row.get("keywords") or "").split(";") if k.strip())
         for _, row in df.iterrows()
@@ -240,13 +303,14 @@ def run_louvain_keywords():
             if shared >= min_shared:
                 G.add_edge(i, j, weight=shared)
     print(f"  {G.number_of_edges()} edges")
-    return _louvain_on_graph(G, n)
+    return _louvain_on_graph(G, n, order)
 
 
-def run_stance_clustering(matrix):
+def run_stance_clustering(matrix, order):
     """Direct HDBSCAN on 5-dim stance vectors (no UMAP needed)."""
-    return _hdbscan(matrix, "stance",
-                    min_cluster_size=HDBSCAN_STANCE_MIN_CLUSTER_SIZE)
+    labels = _hdbscan(order.apply(matrix), "stance",
+                      min_cluster_size=HDBSCAN_STANCE_MIN_CLUSTER_SIZE)
+    return order.restore(labels)
 
 
 def _hdbscan(matrix, name, min_cluster_size):
@@ -282,9 +346,37 @@ def main():
     # Start from existing clusters file if present so previous results are preserved
     import os
     if os.path.exists(OUTPUT_FILE) and args.method != "all":
-        index = pd.read_csv(OUTPUT_FILE)
+        source_table = OUTPUT_FILE
     else:
-        index = pd.read_csv(INDEX_FILE)
+        source_table = INDEX_FILE
+    index = read_id_table(source_table)
+
+    # Carry identity through: the cluster table is what the exporters join
+    # annotations against, so every row must say which paper it is.  A table
+    # written before identity existed gains the column here, by verification
+    # against the index rather than on trust.
+    index, how, problems = paper_identity.ensure_frame_identity(
+        index, CFG, table=source_table)
+    if how not in (None, "present"):
+        print(f"  attached {paper_identity.ID_COLUMN} from {how}")
+
+    # Clustering runs in identifier order, not table order, so a re-ingest that
+    # moves a paper's row cannot move it between clusters.  Anything that stops
+    # identity being established leaves the historical row-order behaviour in
+    # place, said out loud — refusing here and then printing a fallback notice
+    # would be two answers to one question.
+    ids = (index[paper_identity.ID_COLUMN]
+           if paper_identity.ID_COLUMN in index.columns and not problems else [])
+    order = paper_identity.CanonicalOrder(ids)
+    if order.usable:
+        print(f"  clustering in canonical {paper_identity.ID_COLUMN} order "
+              f"({len(index)} papers)")
+    else:
+        for problem in problems:
+            print(f"  warning: {problem}")
+        print("  warning: no usable identifiers — clustering falls back to row "
+              "order, so results depend on the order the corpus was ingested "
+              "in; run migrate_identity.py to attach identifiers")
 
     do_emb          = args.method in ("embeddings",           "all")
     do_kw           = args.method in ("keywords",             "all")
@@ -296,55 +388,61 @@ def main():
     do_tfidf        = args.method in ("tfidf",                "all")
     do_louv_tfidf   = args.method in ("louvain_tfidf",        "all")
 
-    if do_emb:
-        mat, nn = load_embeddings()
-        index["cluster_embeddings"] = run_clustering(mat, nn, "embeddings")
-    elif "cluster_embeddings" not in index.columns:
-        index["cluster_embeddings"] = -1
+    # A refusal from the identity layer is a deliberate stop, not a crash.
+    try:
+        if do_emb:
+            mat, nn = load_embeddings()
+            index["cluster_embeddings"] = run_clustering(mat, nn, "embeddings", order)
+        elif "cluster_embeddings" not in index.columns:
+            index["cluster_embeddings"] = -1
 
-    if do_kw:
-        mat, nn = load_keyword_tfidf()
-        index["cluster_keywords"] = run_clustering(mat, nn, "keywords")
-    elif "cluster_keywords" not in index.columns:
-        index["cluster_keywords"] = -1
+        if do_kw:
+            mat, nn, donor = load_keyword_tfidf()
+            check_donor(donor, KEYWORDS_FILE, order)
+            index["cluster_keywords"] = run_clustering(mat, nn, "keywords", order)
+        elif "cluster_keywords" not in index.columns:
+            index["cluster_keywords"] = -1
 
-    if do_stance:
-        mat = load_stance()
-        index["cluster_stance"] = run_stance_clustering(mat)
-    elif "cluster_stance" not in index.columns:
-        index["cluster_stance"] = -1
+        if do_stance:
+            mat, donor = load_stance()
+            check_donor(donor, THESES_FILE, order)
+            index["cluster_stance"] = run_stance_clustering(mat, order)
+        elif "cluster_stance" not in index.columns:
+            index["cluster_stance"] = -1
 
-    if do_louv_emb:
-        index["cluster_louvain_embeddings"] = run_louvain_embeddings()
-    elif "cluster_louvain_embeddings" not in index.columns:
-        index["cluster_louvain_embeddings"] = -1
+        if do_louv_emb:
+            index["cluster_louvain_embeddings"] = run_louvain_embeddings(order)
+        elif "cluster_louvain_embeddings" not in index.columns:
+            index["cluster_louvain_embeddings"] = -1
 
-    if do_louv_kw:
-        index["cluster_louvain_keywords"] = run_louvain_keywords()
-    elif "cluster_louvain_keywords" not in index.columns:
-        index["cluster_louvain_keywords"] = -1
+        if do_louv_kw:
+            index["cluster_louvain_keywords"] = run_louvain_keywords(order)
+        elif "cluster_louvain_keywords" not in index.columns:
+            index["cluster_louvain_keywords"] = -1
 
-    if do_emb_ft and os.path.exists(EMBEDDINGS_FT_FILE):
-        mat, nn = load_embeddings_ft()
-        index["cluster_embeddings_ft"] = run_clustering(mat, nn, "embeddings_ft")
-    elif "cluster_embeddings_ft" not in index.columns:
-        index["cluster_embeddings_ft"] = -1
+        if do_emb_ft and os.path.exists(EMBEDDINGS_FT_FILE):
+            mat, nn = load_embeddings_ft()
+            index["cluster_embeddings_ft"] = run_clustering(mat, nn, "embeddings_ft", order)
+        elif "cluster_embeddings_ft" not in index.columns:
+            index["cluster_embeddings_ft"] = -1
 
-    if do_louv_emb_ft and os.path.exists(EMBEDDINGS_FT_FILE):
-        index["cluster_louvain_embeddings_ft"] = run_louvain_embeddings_ft()
-    elif "cluster_louvain_embeddings_ft" not in index.columns:
-        index["cluster_louvain_embeddings_ft"] = -1
+        if do_louv_emb_ft and os.path.exists(EMBEDDINGS_FT_FILE):
+            index["cluster_louvain_embeddings_ft"] = run_louvain_embeddings_ft(order)
+        elif "cluster_louvain_embeddings_ft" not in index.columns:
+            index["cluster_louvain_embeddings_ft"] = -1
 
-    if do_tfidf and os.path.exists(TFIDF_FILE):
-        mat, nn = load_tfidf_embeddings()
-        index["cluster_tfidf"] = run_clustering(mat, nn, "tfidf")
-    elif "cluster_tfidf" not in index.columns:
-        index["cluster_tfidf"] = -1
+        if do_tfidf and os.path.exists(TFIDF_FILE):
+            mat, nn = load_tfidf_embeddings()
+            index["cluster_tfidf"] = run_clustering(mat, nn, "tfidf", order)
+        elif "cluster_tfidf" not in index.columns:
+            index["cluster_tfidf"] = -1
 
-    if do_louv_tfidf and os.path.exists(TFIDF_FILE):
-        index["cluster_louvain_tfidf"] = run_louvain_tfidf()
-    elif "cluster_louvain_tfidf" not in index.columns:
-        index["cluster_louvain_tfidf"] = -1
+        if do_louv_tfidf and os.path.exists(TFIDF_FILE):
+            index["cluster_louvain_tfidf"] = run_louvain_tfidf(order)
+        elif "cluster_louvain_tfidf" not in index.columns:
+            index["cluster_louvain_tfidf"] = -1
+    except paper_identity.IdentityError as exc:
+        corpus_config.fail(str(exc))
 
     CFG.ensure_output_dir()
     index.to_csv(OUTPUT_FILE, index=False)

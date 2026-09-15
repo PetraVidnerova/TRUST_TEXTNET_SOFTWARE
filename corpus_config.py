@@ -248,9 +248,27 @@ ARTIFACT_TEMPLATES: dict[str, str] = {
     "resolved_config": "corpus.resolved.json",
 }
 
+# The canonical column carrying a paper's stable identifier.  It is assigned at
+# ingest from the source column named by ``[source.fields].key`` and travels with
+# the paper through every derived table, so joins are by identity and never by
+# row position.  Row order is still how the numpy arrays are addressed — but it
+# is an implementation detail of those arrays, not the definition of a paper.
+PAPER_ID_FIELD = "paper_id"
+
+# Canonical field → the ``[source.fields]`` entry that supplies it, where the two
+# names differ.  ``paper_id`` is declared as ``key`` because that is what it is in
+# the export: the reference manager's own record key.
+SOURCE_FIELD_ALIASES = {PAPER_ID_FIELD: "key"}
+
 # Canonical schema written by ingest, in order.
-CANONICAL_FIELDS = ["authors", "year", "title", "journal", "volume", "issue",
+CANONICAL_FIELDS = [PAPER_ID_FIELD,
+                    "authors", "year", "title", "journal", "volume", "issue",
                     "pages", "doi", "url", "abstract"]
+
+
+def source_field_name(canonical: str) -> str:
+    """The ``[source.fields]`` key that supplies ``canonical``."""
+    return SOURCE_FIELD_ALIASES.get(canonical, canonical)
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -394,19 +412,30 @@ class CorpusConfig:
         """Source column supplying ``canonical``.
 
         Raises when the mapping does not declare it — a silent empty column is
-        worse than a refusal.
+        worse than a refusal.  ``paper_id`` resolves through ``[source.fields].key``
+        (see :data:`SOURCE_FIELD_ALIASES`).
         """
+        declared = source_field_name(canonical)
         mapping = self.fields
-        if canonical not in mapping or not mapping[canonical]:
+        if declared not in mapping or not mapping[declared]:
             raise ConfigError(
                 f"{self._where()}: field mapping has no column for "
-                f"'{canonical}' (set [source.fields].{canonical})"
+                f"'{canonical}' (set [source.fields].{declared})"
             )
-        return str(mapping[canonical])
+        return str(mapping[declared])
 
     def optional_field(self, canonical: str) -> str | None:
-        value = self.fields.get(canonical)
+        value = self.fields.get(source_field_name(canonical))
         return str(value) if value else None
+
+    @property
+    def id_source_column(self) -> str:
+        """Source column carrying the stable paper identifier.
+
+        There is no fallback: a corpus that declares no key column cannot be
+        ingested, because every paper's identity would then be its row number.
+        """
+        return self.field(PAPER_ID_FIELD)
 
     # -- OpenAlex identity and credentials ------------------------------------
 
@@ -559,7 +588,11 @@ def load_config(path: str | os.PathLike | None = None,
     if not (user.get("source") or {}).get("path"):
         raise ConfigError(f"{config_path}: missing required key 'source.path'")
 
-    missing_fields = [f for f in CANONICAL_FIELDS if not cfg.fields.get(f)]
+    # Every canonical field must be mapped, the identifier included: without
+    # [source.fields].key a paper's identity would be its row number, which is
+    # exactly what the identity layer exists to eliminate.
+    missing_fields = [source_field_name(f) for f in CANONICAL_FIELDS
+                      if not cfg.fields.get(source_field_name(f))]
     if missing_fields:
         raise ConfigError(
             f"{config_path}: field mapping is missing "

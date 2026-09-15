@@ -6,6 +6,12 @@ Embed in any webpage with:
 Every input path, the output filename, the per-paper-page directory and the
 per-space thresholds come from the corpus configuration (see corpus_config.py).
 
+Node ids are row numbers because that is how the embedding arrays and the
+pre-computed edge lists are addressed. Everything else goes through the paper's
+identifier: external classifications are joined on it (records naming a paper
+this corpus does not hold are counted and reported), and the link to a paper's
+detail page is built from it, matching export_paper_pages.py's papers/{id}.html.
+
 Usage:
     uv run python3 export_html.py
     uv run python3 export_html.py --threshold 0.75 --output my_graph.html
@@ -24,6 +30,7 @@ from pyvis.network import Network
 from tqdm import tqdm
 
 import corpus_config
+import paper_identity
 
 CFG = corpus_config.load_or_exit()
 
@@ -32,7 +39,6 @@ EMBEDDINGS_FT_FILE = CFG.artifact("finetuned_embeddings")
 TFIDF_FILE         = CFG.artifact("lexical_embeddings")
 INDEX_FILE         = CFG.artifact("index")
 THESES_FILE        = CFG.artifact("annotations")
-SOURCE_KEY_FILE    = CFG.artifact("source_with_abstracts")
 KEYWORDS_FILE      = CFG.artifact("keywords")
 CLUSTERS_FILE      = CFG.artifact("clusters")
 COUPLING_FILE      = CFG.artifact("coupling_npz")
@@ -43,9 +49,6 @@ TOPIC_LABELS_TFIDF_FILE = CFG.artifact("topic_labels_lexical")
 # writes them there — one configuration key, so the two cannot disagree).
 PAPER_PAGES_DIR = CFG.artifact("paper_pages_dir")
 GRAPH_HTML      = CFG.artifact("graph_html")
-# Column of the source export carrying the key external classifications join on.
-# May be None when the field mapping declares no stable key.
-SOURCE_KEY_COLUMN = CFG.optional_field("key")
 
 YEAR_MIN = int(CFG.get("viewer.year_min", 1987))
 YEAR_MAX = int(CFG.get("viewer.year_max", 2025))
@@ -151,13 +154,18 @@ def iter_clf_records(source: str, path: str):
                r.get("reason", ""), r["thesis_positive"], r["thesis_negative"])
 
 
-def load_clf_data():
+def load_clf_data(paper_ids):
     """Load LLM (Claude/Gemini/Fable) classification files.
     Returns (clf_node_data, clf_reasons, thesis_labels, sources) where:
       clf_node_data:   {str(node_id): {str(thesis_id): {source: classification}}}
       clf_reasons:     {str(node_id): {str(thesis_id): {source: reason}}}
       thesis_labels:   {str(thesis_id): {"pos": ..., "neg": ...}}
       sources:         list of available source names
+
+    The join is on the paper's identifier — what these files carry as
+    `paper_key` / `id` — resolved to a node through the index's paper_id column.
+    Records naming an identifier this corpus does not hold are counted and
+    reported; they can never land on whichever paper happens to occupy that row.
 
     Reasons are kept in a separate map so the (much smaller) classification map
     stays cheap to scan in the node-colouring loop.
@@ -168,31 +176,23 @@ def load_clf_data():
         print("  No LLM classification files found — clf coloring disabled.")
         return {}, {}, {}, []
 
-    if not SOURCE_KEY_COLUMN:
-        print("  Field mapping declares no key column — clf coloring disabled.")
+    id_to_node = {pid: str(i) for i, pid in enumerate(paper_ids) if pid}
+    if not id_to_node:
+        print("  No paper identifiers available — clf coloring disabled. Run "
+              "migrate_identity.py to attach identifiers to existing artifacts.")
         return {}, {}, {}, []
-
-    if not os.path.exists(SOURCE_KEY_FILE):
-        print(f"  {SOURCE_KEY_FILE} not found — cannot map paper_key to node index.")
-        return {}, {}, {}, []
-
-    df_z = pd.read_csv(SOURCE_KEY_FILE, dtype=str).fillna("")
-    if SOURCE_KEY_COLUMN not in df_z.columns:
-        print(f"  {SOURCE_KEY_FILE} has no {SOURCE_KEY_COLUMN!r} column — "
-              "cannot map paper_key to node index.")
-        return {}, {}, {}, []
-
-    key_to_node = {row[SOURCE_KEY_COLUMN]: str(i) for i, row in df_z.iterrows()}
 
     clf_node_data = {}  # node_id_str -> {thesis_id_str -> {source: classification}}
     clf_reasons   = {}  # node_id_str -> {thesis_id_str -> {source: reason}}
     thesis_labels = {}  # thesis_id_str -> {"pos": ..., "neg": ...}
+    unmatched     = paper_identity.UnmatchedAnnotations()
 
     for source, path in available.items():
         n_src = 0
         for key, tid, clf, reason, pos, neg in iter_clf_records(source, path):
-            nid = key_to_node.get(key)
+            nid = id_to_node.get(str(key or "").strip())
             if nid is None:
+                unmatched.record(source, key)
                 continue
             clf_node_data.setdefault(nid, {}).setdefault(tid, {})[source] = clf
             if reason:
@@ -201,6 +201,11 @@ def load_clf_data():
             if tid not in thesis_labels and pos:
                 thesis_labels[tid] = {"pos": pos, "neg": neg}
         print(f"    {source}: {n_src} classifications from {path}")
+
+    if unmatched.total:
+        print(f"  {unmatched.total} classification(s) name an identifier absent "
+              "from this corpus — skipped:")
+        unmatched.report()
 
     print(f"  LLM clf data: {len(clf_node_data)} nodes, sources: {list(available)}")
     return clf_node_data, clf_reasons, thesis_labels, list(available.keys())
@@ -221,7 +226,14 @@ def load_cluster_data():
     if not os.path.exists(CLUSTERS_FILE):
         print(f"  No {CLUSTERS_FILE} found — cluster colouring will be disabled.")
         return {}
-    df = pd.read_csv(CLUSTERS_FILE)
+    df = pd.read_csv(CLUSTERS_FILE, dtype={paper_identity.ID_COLUMN: str})
+    # Cluster assignments are read by row, so the cluster table must be in the
+    # index's order. Check that by identifier — a silently reordered table would
+    # colour every node with another paper's cluster.
+    _, _, problems = paper_identity.ensure_frame_identity(df, CFG, table=CLUSTERS_FILE)
+    for problem in problems:
+        print(f"  warning: {problem}")
+
     # Load BERTopic labels if available
     topic_labels = {}
     if os.path.exists(TOPIC_LABELS_FILE):
@@ -347,9 +359,34 @@ def main():
 
     print("Loading data…")
     embeddings = np.load(EMBEDDINGS_FILE).astype(np.float32)
-    index = pd.read_csv(INDEX_FILE).fillna("")
+    index = pd.read_csv(
+        INDEX_FILE, dtype={paper_identity.ID_COLUMN: str}).fillna("")
+
+    # Node id → paper identifier. The index is the authority for this mapping:
+    # node ids address the embedding rows, the identifier says which paper each
+    # one is, and every join and link below goes through the identifier.
+    index, id_how, id_problems = paper_identity.ensure_frame_identity(
+        index, CFG, table=INDEX_FILE)
+    for problem in id_problems:
+        print(f"  warning: {problem}")
+    if id_how not in (None, "present"):
+        print(f"  attached {paper_identity.ID_COLUMN} from {id_how}")
+    # Identifiers and page filenames come from one shared helper reading one
+    # authority — the index — so these links and the files export_paper_pages.py
+    # writes cannot be derived from two tables that disagree.
+    paper_ids, paper_pages, page_problem = paper_identity.paper_pages(CFG)
+    if page_problem:
+        print(f"  warning: {page_problem} — per-paper links fall back to "
+              "positional filenames")
+    if len(paper_pages) != len(index):
+        print(f"  warning: {INDEX_FILE} named {len(paper_pages)} papers but "
+              f"{len(index)} nodes were loaded — per-paper links fall back to "
+              "positional filenames")
+        paper_ids = [""] * len(index)
+        paper_pages = [f"{i}.html" for i in range(len(index))]
+
     theses_list, thesis_node_data = load_thesis_data()
-    clf_node_data, clf_reasons, clf_thesis_labels, clf_sources = load_clf_data()
+    clf_node_data, clf_reasons, clf_thesis_labels, clf_sources = load_clf_data(paper_ids)
     cluster_data = load_cluster_data()
 
     sim_edges            = build_similarity_edges(embeddings, SIM_PRECOMPUTE_MIN)
@@ -510,6 +547,7 @@ def main():
     cp_steps_js     = json.dumps(CP_STEPS)
     max_shared_js   = json.dumps(max_shared)
     max_coupling_js = json.dumps(max_coupling)
+    paper_pages_js  = json.dumps(paper_pages)
     has_ft_js       = json.dumps(bool(sim_edges_ft))
     has_tfidf_js    = json.dumps(bool(tfidf_edges))
     has_cp_js       = json.dumps(bool(cp_edges))
@@ -799,6 +837,8 @@ def main():
       const CLF_THESIS_LABELS = {clf_thesis_labels_js}; // thesis_id → {{pos, neg}}
       const CLF_SOURCES       = {clf_sources_js};       // e.g. ["claude","gemini","fable"]
       const CLF_SOURCE_LABELS = {clf_source_labels_js};
+      // node id → the paper page written for that paper's identifier
+      const PAPER_PAGES       = {paper_pages_js};
 
       const CLF_COLOR = {{
         "positive": {{ background: "#44dd88", border: "#22bb66" }},
@@ -1162,7 +1202,8 @@ def main():
         }});
         document.getElementById("paper-panel-clusters").innerHTML = rows;
 
-        document.getElementById("paper-panel-link").href = `{paper_pages_href}${{nodeId}}.html`;
+        const page = PAPER_PAGES[Number(nodeId)] || (nodeId + ".html");
+        document.getElementById("paper-panel-link").href = `{paper_pages_href}${{page}}`;
         document.getElementById("paper-panel").classList.add("open");
       }}
 

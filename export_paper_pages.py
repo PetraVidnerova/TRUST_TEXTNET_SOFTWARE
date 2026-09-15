@@ -1,6 +1,16 @@
 """
 Generate one HTML page per paper in the configured per-paper-page directory.
 
+Pages are named for the paper's identifier — papers/{paper_id}.html — so a
+paper's URL survives a re-ingest that moves its row.  Filenames are sanitised
+for filesystem safety and derived only from the identifier, never from row
+order.  Any page in the directory that this run did not write is removed,
+which is what retires the positional `{row}.html` pages of earlier runs.
+
+External classifications are joined by identifier too; records naming a paper
+this corpus does not contain are counted and reported rather than dropped in
+silence.
+
 Inputs, the output directory and the link back to the viewer all come from the
 corpus configuration (see corpus_config.py).
 
@@ -12,9 +22,11 @@ import argparse
 import colorsys
 import json
 import os
+import re
 import pandas as pd
 
 import corpus_config
+import paper_identity
 
 CFG = corpus_config.load_or_exit()
 
@@ -23,11 +35,12 @@ CANONICAL_FILE       = CFG.artifact("canonical")
 THESES_FILE          = CFG.artifact("annotations")
 TOPIC_LABELS_FILE    = CFG.artifact("topic_labels")
 TOPIC_LABELS_FT_FILE = CFG.artifact("topic_labels_ft")
-SOURCE_KEY_FILE      = CFG.artifact("source_with_abstracts")
 OUTPUT_DIR           = CFG.artifact("paper_pages_dir")
-# Column of the source export carrying the key external classifications join on.
-# May be None when the field mapping declares no stable key.
-SOURCE_KEY_COLUMN    = CFG.optional_field("key")
+# Artifacts that live alongside the pages and are emphatically not pages.  The
+# stale sweep must never touch them, which matters when a corpus points
+# paper_pages_dir at its output directory.
+NOT_A_PAGE = {os.path.basename(CFG.artifact("graph_html")),
+              os.path.basename(CFG.artifact("viewer_entry"))}
 
 # Display names for the classification sources, and the link back to the
 # viewer — the same configuration keys export_html.py resolves, so the two
@@ -162,6 +175,22 @@ PAGE_JS = """
 """
 
 
+def _is_exporter_page(name: str) -> bool:
+    """Could this exporter have written a file of this name?
+
+    Only two shapes: a positional ``{row}.html`` from before pages were named
+    for their paper, and ``{sanitised identifier}.html``. Anything else in the
+    directory — a graph, a viewer entry, a note someone left — was not written
+    here and is not this run's to delete.
+    """
+    if not name.endswith(".html") or name in NOT_A_PAGE:
+        return False
+    stem = name[: -len(".html")]
+    if not stem:
+        return False
+    return bool(re.fullmatch(r"\d+", stem)) or paper_identity.sanitize_id(stem) == stem
+
+
 def esc(text: str) -> str:
     """Escape for use in HTML text and in double-quoted attributes."""
     return (str(text).replace("&", "&amp;").replace("<", "&lt;")
@@ -221,39 +250,48 @@ def iter_clf_records(path: str):
                r.get("reason", ""), r["thesis_positive"], r["thesis_negative"])
 
 
-def load_clf_data():
-    """Return (clf_by_node, thesis_labels, sources) from LLM classification files.
-    clf_by_node:   {node_index: {thesis_id_str: {source: (classification, reason)}}}
+def load_clf_data(paper_ids):
+    """Return (clf_by_id, thesis_labels, sources) from LLM classification files.
+    clf_by_id:     {paper_id: {thesis_id_str: {source: (classification, reason)}}}
     thesis_labels: {thesis_id_str: {"pos": ..., "neg": ...}}
     sources:       list of available source names
+
+    The join is on the paper's identifier, which is what these files carry as
+    `paper_key` / `id`. Records naming an identifier this corpus does not hold
+    are counted and reported; they cannot silently land on another paper.
     """
     available = {src["name"]: src["path"] for src in CFG.annotation_sources()}
-    if not available or not SOURCE_KEY_COLUMN or not os.path.exists(SOURCE_KEY_FILE):
+    if not available:
         return {}, {}, []
 
-    df_z = pd.read_csv(SOURCE_KEY_FILE, dtype=str).fillna("")
-    if SOURCE_KEY_COLUMN not in df_z.columns:
-        print(f"  {SOURCE_KEY_FILE} has no {SOURCE_KEY_COLUMN!r} column — "
-              "LLM classifications will be omitted.")
+    known = {pid for pid in paper_ids if pid}
+    if not known:
+        print("  No paper identifiers available — LLM classifications omitted.")
         return {}, {}, []
 
-    key_to_node = {row[SOURCE_KEY_COLUMN]: i for i, row in df_z.iterrows()}
-
-    clf_by_node = {}
+    unmatched = paper_identity.UnmatchedAnnotations()
+    clf_by_id = {}
     thesis_labels = {}
     for source, path in available.items():
         for key, tid, clf, reason, pos, neg in iter_clf_records(path):
-            nid = key_to_node.get(key)
-            if nid is None:
+            paper_id = str(key or "").strip()
+            if paper_id not in known:
+                unmatched.record(source, paper_id)
                 continue
-            clf_by_node.setdefault(nid, {}).setdefault(tid, {})[source] = (clf, reason)
+            clf_by_id.setdefault(paper_id, {}).setdefault(tid, {})[source] = (clf, reason)
             if tid not in thesis_labels and pos:
                 thesis_labels[tid] = {"pos": pos, "neg": neg}
-    return clf_by_node, thesis_labels, list(available.keys())
+
+    if unmatched.total:
+        print(f"  {unmatched.total} classification(s) name an identifier absent "
+              "from this corpus — skipped:")
+        unmatched.report()
+    return clf_by_id, thesis_labels, list(available.keys())
 
 
 def build_page(i: int, row, thesis_row, n_total: int, cluster_labels: dict,
-               clf_row: dict, thesis_labels: dict, clf_sources: list) -> str:
+               clf_row: dict, thesis_labels: dict, clf_sources: list,
+               paper_id: str = "", prev_page: str = "", next_page: str = "") -> str:
     title    = str(row.get("title", "")   or "").strip() or f"Paper {i}"
     authors  = str(row.get("authors", "") or "").strip()
     year     = str(row.get("year", "")    or "").strip()
@@ -350,10 +388,13 @@ def build_page(i: int, row, thesis_row, n_total: int, cluster_labels: dict,
     abstract_html = (f"<p>{abstract}</p>"
                      if abstract else "<p><em>No abstract available.</em></p>")
 
-    prev_link = (f'<a href="{i-1}.html">← {i-1}</a>'
-                 if i > 0 else '<span class="disabled">←</span>')
-    next_link = (f'<a href="{i+1}.html">{i+1} →</a>'
-                 if i < n_total - 1 else '<span class="disabled">→</span>')
+    # Neighbour links are page filenames, not row numbers: the pages are named
+    # for their paper, and a re-ingest may reorder them.
+    prev_link = (f'<a href="{esc(prev_page)}">← previous</a>'
+                 if prev_page else '<span class="disabled">←</span>')
+    next_link = (f'<a href="{esc(next_page)}">next →</a>'
+                 if next_page else '<span class="disabled">→</span>')
+    id_line = (f'<p class="meta">ID: {esc(paper_id)}</p>' if paper_id else "")
 
     escaped_title = title.replace("<", "&lt;").replace(">", "&gt;")
 
@@ -377,6 +418,7 @@ def build_page(i: int, row, thesis_row, n_total: int, cluster_labels: dict,
     <h1>{escaped_title}</h1>
     <p class="meta">{authors}</p>
     <p class="meta">Year: {year}</p>
+    {id_line}
     <p class="doi">DOI: {doi_link}</p>
 
     <section class="abstract">
@@ -415,15 +457,38 @@ def main():
     parser.parse_args()
 
     print("Loading data…")
-    df = pd.read_csv(CLUSTERS_FILE)
+    df = pd.read_csv(CLUSTERS_FILE, dtype={paper_identity.ID_COLUMN: str})
+
+    # Identity first: it names the pages and drives the annotation join.
+    df, how, problems = paper_identity.ensure_frame_identity(
+        df, CFG, table=CLUSTERS_FILE)
+    for problem in problems:
+        print(f"  warning: {problem}")
+    if how not in (None, "present"):
+        print(f"  attached {paper_identity.ID_COLUMN} from {how}")
+
+    # Page names come from the index, the same authority export_html.py builds
+    # its links from, so a link and the file it points at cannot be derived from
+    # two tables that disagree.
+    paper_ids, page_files, page_problem = paper_identity.paper_pages(CFG)
+    if page_problem:
+        print(f"  warning: {page_problem} — falling back to positional page "
+              "filenames; run migrate_identity.py to attach identifiers to the "
+              "existing artifacts without recomputing anything")
+    if len(page_files) != len(df):
+        corpus_config.fail(
+            f"{CLUSTERS_FILE} has {len(df)} rows but {CFG.artifact('index')} "
+            f"names {len(page_files)} papers — they describe different corpora, "
+            "so the pages cannot be named; re-run the pipeline from ingest")
+
     # Merge the abstract in from the canonical CSV (the cluster file lacks it)
     if os.path.exists(CANONICAL_FILE):
         df_base = pd.read_csv(CANONICAL_FILE, dtype=str).fillna("")
         if "abstract" in df_base.columns and len(df_base) == len(df):
             df["abstract"] = df_base["abstract"].values
     df_theses = pd.read_csv(THESES_FILE).fillna("") if os.path.exists(THESES_FILE) else None
-    clf_by_node, thesis_labels, clf_sources = load_clf_data()
-    print(f"  LLM clf data: {len(clf_by_node)} nodes, sources: {clf_sources}")
+    clf_by_id, thesis_labels, clf_sources = load_clf_data(paper_ids)
+    print(f"  LLM clf data: {len(clf_by_id)} papers, sources: {clf_sources}")
 
     # Load topic labels for cluster badge text
     cluster_labels: dict[str, dict] = {}
@@ -439,15 +504,38 @@ def main():
     for i, row in df.iterrows():
         thesis_row = (df_theses.iloc[i].to_dict()
                       if df_theses is not None and i < len(df_theses) else None)
-        clf_row = clf_by_node.get(i, {})
+        clf_row = clf_by_id.get(paper_ids[i], {})
         html = build_page(i, row, thesis_row, n, cluster_labels, clf_row,
-                          thesis_labels, clf_sources)
-        with open(os.path.join(OUTPUT_DIR, f"{i}.html"), "w", encoding="utf-8") as f:
+                          thesis_labels, clf_sources,
+                          paper_id=paper_ids[i],
+                          prev_page=page_files[i - 1] if i > 0 else "",
+                          next_page=page_files[i + 1] if i < n - 1 else "")
+        with open(os.path.join(OUTPUT_DIR, page_files[i]), "w", encoding="utf-8") as f:
             f.write(html)
 
+    # Retire pages this run did not write — the positional {row}.html pages of
+    # any earlier run among them, so no stale page is left to be linked to.
+    #
+    # Two guards. Nothing is swept when this run wrote nothing: an empty or
+    # truncated cluster table would otherwise delete the whole directory and
+    # still exit 0. And only names this exporter could itself have produced are
+    # candidates, so a corpus whose pages live in its output directory keeps its
+    # graph and viewer entry.
+    written = set(page_files)
+    if written:
+        stale = sorted(name for name in os.listdir(OUTPUT_DIR)
+                       if name not in written and _is_exporter_page(name))
+        for name in stale:
+            os.remove(os.path.join(OUTPUT_DIR, name))
+        if stale:
+            positional = sum(1 for name in stale if re.fullmatch(r"\d+\.html", name))
+            print(f"Removed {len(stale)} superseded page(s) from {OUTPUT_DIR}/ "
+                  f"({positional} positional)")
+
     print(f"Written {n} pages → {OUTPUT_DIR}/")
-    print(f"Open {os.path.join(OUTPUT_DIR, '0.html')} "
-          f"or link from {CFG.artifact('graph_html')}")
+    if n:
+        print(f"Open {os.path.join(OUTPUT_DIR, page_files[0])} "
+              f"or link from {CFG.artifact('graph_html')}")
 
 
 if __name__ == "__main__":

@@ -4,7 +4,9 @@ Tests for mapping-driven ingest (`csv2csv.py`).
 This is the stage that makes the pipeline source-agnostic: a bibliographic
 export from any reference manager or database is ingested by declaring which of
 its columns supply the canonical fields. Resolver-level tests cover the mapping
-itself; these run the script end to end against a non-Zotero export.
+itself; these run the script end to end against a non-Zotero export.  Identity —
+which column supplies `paper_id`, and what happens when it is missing or
+duplicated — is covered by test_identity.py.
 
 Run with:
     uv run python3 -m pytest test_csv2csv.py
@@ -118,6 +120,7 @@ def test_ingest_maps_every_declared_column(corpus):
     run_ingest(corpus)
     _, rows = read_canonical(corpus)
     assert rows[0] == {
+        "paper_id": "2-s2.0-1",
         "authors": "Smith, J.",
         "year": "2019",
         "title": "Machine consciousness revisited",
