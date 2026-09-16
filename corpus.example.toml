@@ -65,7 +65,13 @@ api_key_env  = "OPENALEX_API_KEY"
 request_delay = 0.1
 max_retries   = 6
 
+# Representation spaces.  Each one is switched on or off by `enabled` (all
+# three default to true).  At least one must be enabled.  Every enabled array,
+# and the coupling matrix, is proven against the canonical corpus by
+# `verify_alignment.py` through the build record its writer leaves beside it;
+# `rebuild_spaces.py` rebuilds the enabled spaces and runs that check.
 [spaces.semantic]
+enabled        = true
 base_model     = "allenai/specter2_base"
 adapter        = "allenai/specter2"
 batch_size     = 16
@@ -76,6 +82,7 @@ viewer_default = 0.93
 viewer_steps   = [0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98]
 
 [spaces.lexical]
+enabled      = true
 max_features = 20000
 ngram_max    = 2
 min_df       = 2
@@ -87,6 +94,8 @@ viewer_default = 0.12
 viewer_steps   = [0.08, 0.10, 0.12, 0.15, 0.20]
 
 [spaces.finetuned]
+# Needs the adapter in `adapter_dir` (see [artifacts] above).
+enabled        = true
 threshold      = 0.94
 viewer_min     = 0.92
 viewer_default = 0.93

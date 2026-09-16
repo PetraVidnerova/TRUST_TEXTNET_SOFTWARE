@@ -3,69 +3,82 @@ Compute bibliographic coupling matrix from fetched OpenAlex references.
 
 Bibliographic coupling score(i, j) = number of references shared by papers i and j.
 
-Row *i* of the coupling matrix is row *i* of the index, hence embedding row *i*:
-the matrix is addressed positionally and must stay aligned.  That alignment is
-verified against the index by identifier before anything is computed, and the
-pair CSV names both papers by identifier as well as by row, so which paper a row
-is never has to be inferred.
+Row *i* of the coupling matrix is row *i* of the corpus table the embedding
+arrays are built from (``paper_identity.corpus_rows``: the OpenAlex-enriched
+table), hence embedding row *i*.  Row order, identifiers, titles and OpenAlex
+ids all come from that one table — not from the cluster table, which clustering
+writes downstream — so the matrix can be rebuilt for any corpus, including one
+that has just changed.  The matrix is written together with a build record
+naming the ``paper_id`` of every row, which ``verify_alignment.py`` checks, and
+the pair CSV names both papers by identifier as well as by row, so which paper a
+row is never has to be inferred.
 
 Output (paths from the corpus configuration):
-    "coupling_npz"  — sparse coupling matrix (N×N, scipy CSR), row i = index row i
-    "coupling_csv"  — non-zero pairs: idx_i, idx_j, paper_id_i, paper_id_j, score
+    "coupling_npz"    — sparse coupling matrix (N×N, scipy CSR), row i = corpus row i
+    "coupling_record" — build record: the paper_id sequence the matrix rows hold
+    "coupling_csv"    — non-zero pairs: idx_i, idx_j, paper_id_i, paper_id_j, score
 
 Usage:
     uv run python3 compute_coupling.py
     uv run python3 compute_coupling.py --config other_corpus.toml
 """
 import argparse
+from collections import defaultdict
+
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
-from collections import defaultdict
 
+import alignment
 import corpus_config
 import paper_identity
 
 CFG = corpus_config.load_or_exit()
 
 REFERENCES_FILE = CFG.artifact("references")
-CLUSTERS_FILE   = CFG.artifact("clusters")
 OUTPUT_NPZ      = CFG.artifact("coupling_npz")
 OUTPUT_CSV      = CFG.artifact("coupling_csv")
 
+OPENALEX_PREFIX = "https://openalex.org/"
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    corpus_config.add_config_argument(parser)
-    parser.parse_args()
 
-    # Load paper index (row position → paper_id → openalex_id)
-    # dtype: an identifier is an opaque string, and pandas would coerce a
-    # numeric one to a number and break every join on it.
-    papers = pd.read_csv(
-        CLUSTERS_FILE, dtype={paper_identity.ID_COLUMN: str}).fillna("")
+def load_papers(cfg) -> tuple[list[dict], str]:
+    """The corpus table supplying row order, identifiers and OpenAlex ids.
 
-    # The matrix is addressed by row, so the table supplying those rows must be
-    # the one the arrays were built from.  Verify that by identifier, and refuse
-    # rather than emit a matrix whose rows mean something else.
-    papers, how, problems = paper_identity.ensure_frame_identity(
-        papers, CFG, table=CLUSTERS_FILE)
-    if problems:
-        corpus_config.fail(paper_identity.describe_problems(
-            problems, f"{CLUSTERS_FILE}: cannot confirm coupling-matrix alignment"))
-    if how not in (None, "present"):
-        print(f"Attached {paper_identity.ID_COLUMN} from {how}")
+    Refuses a table without identifiers or without an ``openalex_id`` column —
+    the canonical table has none; ``find_openalex_ids.py`` writes the enriched
+    one that does.
+    """
+    try:
+        rows, path = paper_identity.corpus_rows(cfg)
+    except paper_identity.IdentityError as exc:
+        corpus_config.fail(str(exc))
+    gap = paper_identity.id_gap(rows, path)
+    if gap:
+        corpus_config.fail(f"{gap} — cannot say which paper each coupling-matrix "
+                           "row is; re-run csv2csv.py")
+    if "openalex_id" not in rows[0]:
+        corpus_config.fail(
+            f"{path} has no 'openalex_id' column, so no paper can be matched to "
+            f"its references — run find_openalex_ids.py first to write "
+            f"{cfg.artifact('openalex')}")
+    return rows, path
 
-    paper_ids = [str(v) for v in papers[paper_identity.ID_COLUMN]] \
-        if paper_identity.ID_COLUMN in papers.columns else [""] * len(papers)
-    n = len(papers)
-    id_to_idx = {oid: i for i, oid in enumerate(papers["openalex_id"])
-                 if oid.startswith("https://openalex.org/")}
-    print(f"Papers: {n}, with OpenAlex ID: {len(id_to_idx)}")
 
-    # Load references
-    refs_df = pd.read_csv(REFERENCES_FILE).fillna("")
-    print(f"Reference rows loaded: {len(refs_df)}")
+def load_references(cfg) -> pd.DataFrame:
+    return pd.read_csv(cfg.artifact("references")).fillna("")
+
+
+def coupling_matrix(rows, refs_df, printer=print):
+    """The coupling matrix for ``rows`` (in their order) and its non-zero pairs.
+
+    Writes nothing, so the result can be compared with a matrix already on disk.
+    """
+    n = len(rows)
+    id_to_idx = {str(row.get("openalex_id") or ""): i for i, row in enumerate(rows)
+                 if str(row.get("openalex_id") or "").startswith(OPENALEX_PREFIX)}
+    printer(f"Papers: {n}, with OpenAlex ID: {len(id_to_idx)}")
+    printer(f"Reference rows loaded: {len(refs_df)}")
 
     # Build: cited_work → list of paper indices that cite it (inverted index)
     inverted: dict[str, list[int]] = defaultdict(list)
@@ -80,11 +93,11 @@ def main():
             inverted[ref].append(idx)
         total_refs += len(refs)
 
-    print(f"Unique cited works: {len(inverted)}, total reference links: {total_refs}")
+    printer(f"Unique cited works: {len(inverted)}, total reference links: {total_refs}")
 
     # Compute coupling scores via inverted index
     # For each cited work shared by k papers, add 1 to all k*(k-1)/2 pairs
-    coupling: dict[tuple[int,int], int] = defaultdict(int)
+    coupling: dict[tuple[int, int], int] = defaultdict(int)
     for citers in inverted.values():
         if len(citers) < 2:
             continue
@@ -93,27 +106,48 @@ def main():
             for b in range(a + 1, len(citers_sorted)):
                 coupling[(citers_sorted[a], citers_sorted[b])] += 1
 
-    print(f"Non-zero pairs: {len(coupling)}")
+    printer(f"Non-zero pairs: {len(coupling)}")
 
     # Statistics
     scores = np.array(list(coupling.values()))
-    print(f"Coupling scores — min: {scores.min()}, max: {scores.max()}, "
-          f"mean: {scores.mean():.2f}, median: {np.median(scores):.1f}")
-    for thr in [1, 2, 3, 5, 10, 20]:
-        print(f"  pairs with score >= {thr:2d}: {(scores >= thr).sum()}")
+    if len(scores):
+        printer(f"Coupling scores — min: {scores.min()}, max: {scores.max()}, "
+                f"mean: {scores.mean():.2f}, median: {np.median(scores):.1f}")
+        for thr in [1, 2, 3, 5, 10, 20]:
+            printer(f"  pairs with score >= {thr:2d}: {(scores >= thr).sum()}")
 
     # Build sparse matrix
-    rows, cols, data = [], [], []
+    mat_rows, cols, data = [], [], []
     for (i, j), s in coupling.items():
-        rows += [i, j]
+        mat_rows += [i, j]
         cols += [j, i]
         data += [s, s]
-    mat = sp.csr_matrix((data, (rows, cols)), shape=(n, n))
+    mat = sp.csr_matrix((data, (mat_rows, cols)), shape=(n, n))
+    return mat, coupling
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    corpus_config.add_config_argument(parser)
+    parser.parse_args()
+
+    papers, source = load_papers(CFG)
+    print(f"Row order from {source}")
+    paper_ids = [str(row[paper_identity.ID_COLUMN]).strip() for row in papers]
+
+    mat, coupling = coupling_matrix(papers, load_references(CFG))
 
     CFG.ensure_output_dir()
+    # The old record goes before the matrix is replaced, and the new one is
+    # written after it in this same run: a run that dies in between leaves an
+    # unrecorded matrix, which the guard refuses.
+    alignment.discard_build_record(CFG, "coupling_npz")
     sp.save_npz(OUTPUT_NPZ, mat)
+    record = alignment.write_build_record(CFG, "coupling_npz", paper_ids,
+                                          source=source)
     print(f"\nWritten {OUTPUT_NPZ}  (shape {mat.shape}, {len(coupling)} unique pairs)")
-    print(f"  row i ↔ {paper_identity.ID_COLUMN} of row i of {CFG.artifact('index')}")
+    print(f"Written {record}")
+    print(f"  row i ↔ {paper_identity.ID_COLUMN} of row i of {source}")
 
     # Save readable CSV (upper triangle only, sorted by score)
     pairs = sorted(coupling.items(), key=lambda x: -x[1])
@@ -121,10 +155,13 @@ def main():
                   f"{paper_identity.ID_COLUMN}_i": paper_ids[i],
                   f"{paper_identity.ID_COLUMN}_j": paper_ids[j],
                   "score": s,
-                  "title_i": papers.iloc[i]["title"],
-                  "title_j": papers.iloc[j]["title"]}
+                  "title_i": papers[i].get("title", ""),
+                  "title_j": papers[j].get("title", "")}
                  for (i, j), s in pairs]
-    pd.DataFrame(pair_rows).to_csv(OUTPUT_CSV, index=False)
+    pd.DataFrame(pair_rows, columns=[
+        "idx_i", "idx_j", f"{paper_identity.ID_COLUMN}_i",
+        f"{paper_identity.ID_COLUMN}_j", "score", "title_i", "title_j",
+    ]).to_csv(OUTPUT_CSV, index=False)
     print(f"Written {OUTPUT_CSV}")
 
 

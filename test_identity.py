@@ -523,25 +523,27 @@ def test_graph_annotations_land_on_the_right_paper(fixture, request):
 
 # ── Bibliographic coupling stays aligned ─────────────────────────────────────
 
-def write_references(root: Path, paper_ids, shared="https://openalex.org/Wshared"):
-    """Give the first three papers a shared reference, so coupling is non-empty."""
-    index = read_csv(derived(root, "specter2_index.csv"))
+def write_references(root: Path, paper_ids=None,
+                     shared="https://openalex.org/Wshared"):
+    """Give the first three papers a shared reference, so coupling is non-empty.
+
+    The coupling step takes its row order and OpenAlex ids from the corpus
+    table, so they go where find_openalex_ids.py would put them: an enriched
+    copy of the canonical table with an ``openalex_id`` column.
+    """
+    corpus = read_csv(derived(root, "Mini.csv"))
     rows = []
-    for i, row in enumerate(index):
+    for i, row in enumerate(corpus):
         oid = f"https://openalex.org/W{9000 + i}"
         row["openalex_id"] = oid
         refs = [shared] if i < 3 else [f"https://openalex.org/W{5000 + i}"]
         rows.append({"openalex_id": oid, "references": "|".join(refs)})
-    # the coupling step reads openalex_id from the cluster table
-    clusters = read_csv(derived(root, "Mini_clusters.csv"))
-    for i, row in enumerate(clusters):
-        row["openalex_id"] = f"https://openalex.org/W{9000 + i}"
-    write_csv(derived(root, "Mini_clusters.csv"), clusters)
+    write_csv(derived(root, "Mini_openalex.csv"), corpus)
     write_csv(derived(root, "Mini_references.csv"), rows)
 
 
 def test_coupling_names_both_papers_by_identifier(ordered):
-    write_references(ordered, None)
+    write_references(ordered)
     run("compute_coupling.py", cwd=ordered)
 
     assert derived(ordered, "Mini_coupling.npz").is_file()
@@ -549,26 +551,25 @@ def test_coupling_names_both_papers_by_identifier(ordered):
     assert pairs, "no coupling pairs were written"
     assert {f"{ID}_i", f"{ID}_j"} <= set(pairs[0])
 
-    clusters = {int(row["row_index"]): row[ID]
-                for row in read_csv(derived(ordered, "Mini_clusters.csv"))}
+    corpus = {i: row[ID]
+              for i, row in enumerate(read_csv(derived(ordered, "Mini_openalex.csv")))}
     for pair in pairs:
         # the identifier named must be the one occupying that matrix row
-        assert pair[f"{ID}_i"] == clusters[int(pair["idx_i"])]
-        assert pair[f"{ID}_j"] == clusters[int(pair["idx_j"])]
+        assert pair[f"{ID}_i"] == corpus[int(pair["idx_i"])]
+        assert pair[f"{ID}_j"] == corpus[int(pair["idx_j"])]
 
 
-def test_coupling_refuses_a_cluster_table_out_of_step_with_the_index(ordered):
-    write_references(ordered, None)
-    run("compute_coupling.py", cwd=ordered)
-    npz_before = derived(ordered, "Mini_coupling.npz").read_bytes()
-
-    clusters = read_csv(derived(ordered, "Mini_clusters.csv"))
-    clusters[0], clusters[1] = clusters[1], clusters[0]
-    write_csv(derived(ordered, "Mini_clusters.csv"), clusters)
+def test_coupling_refuses_a_corpus_table_without_openalex_ids(ordered):
+    """Without the enriched table the canonical one supplies the rows, and it
+    has no openalex_id column: no paper could be matched to its references."""
+    write_references(ordered)
+    derived(ordered, "Mini_openalex.csv").unlink()
 
     result = run("compute_coupling.py", cwd=ordered, expect=2)
-    assert "cannot confirm coupling-matrix alignment" in result.stderr
-    assert derived(ordered, "Mini_coupling.npz").read_bytes() == npz_before
+    assert "no 'openalex_id' column" in result.stderr
+    assert "find_openalex_ids.py" in result.stderr
+    assert not derived(ordered, "Mini_coupling.npz").exists()
+    assert not derived(ordered, "Mini_coupling.record.json").exists()
 
 
 # ── Refusals ─────────────────────────────────────────────────────────────────

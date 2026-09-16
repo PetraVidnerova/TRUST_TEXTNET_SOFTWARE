@@ -116,8 +116,13 @@ DEFAULTS: dict = {
         "request_delay": 0.1,
         "max_retries": 6,
     },
+    # Representation spaces.  Each is switched on or off by its own `enabled`
+    # key; all three are on by default, which is ARTCON.  A configuration that
+    # enables none is refused at load — there would be nothing to build a graph
+    # from.  The coupling matrix is not a space and is not selectable here.
     "spaces": {
         "semantic": {
+            "enabled": True,
             "base_model": "allenai/specter2_base",
             "adapter": "allenai/specter2",
             "batch_size": 16,
@@ -128,6 +133,7 @@ DEFAULTS: dict = {
             "viewer_steps": [0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98],
         },
         "lexical": {
+            "enabled": True,
             "max_features": 20000,
             "ngram_max": 2,
             "min_df": 2,
@@ -140,6 +146,7 @@ DEFAULTS: dict = {
             "viewer_steps": [0.08, 0.10, 0.12, 0.15, 0.20],
         },
         "finetuned": {
+            "enabled": True,
             "threshold": 0.94,
             "viewer_min": 0.92,
             "viewer_default": 0.93,
@@ -230,6 +237,13 @@ ARTIFACT_TEMPLATES: dict[str, str] = {
     "lexical_embeddings": "tfidf_embeddings.npy",
     "index": "specter2_index.csv",
     "lexical_index": "tfidf_index.csv",
+    # Build records: the paper_id sequence each array was built from, written
+    # in the same run as the array.  verify_alignment.py proves every enabled
+    # array, and the coupling matrix, against the canonical corpus with them.
+    "semantic_record": "specter2_embeddings.record.json",
+    "finetuned_record": "specter2finetuned_embeddings.record.json",
+    "lexical_record": "tfidf_embeddings.record.json",
+    "coupling_record": "{prefix}_coupling.record.json",
     # Topic labels, per space
     "topic_labels": "topic_labels.json",
     "topic_labels_ft": "topic_labels_ft.json",
@@ -259,6 +273,10 @@ PAPER_ID_FIELD = "paper_id"
 # names differ.  ``paper_id`` is declared as ``key`` because that is what it is in
 # the export: the reference manager's own record key.
 SOURCE_FIELD_ALIASES = {PAPER_ID_FIELD: "key"}
+
+# The representation spaces, in the order rebuild_spaces.py builds them: the
+# fine-tuned space after the semantic one it derives from, the lexical one last.
+SPACE_NAMES = ("semantic", "finetuned", "lexical")
 
 # Canonical schema written by ingest, in order.
 CANONICAL_FIELDS = [PAPER_ID_FIELD,
@@ -437,6 +455,19 @@ class CorpusConfig:
         """
         return self.field(PAPER_ID_FIELD)
 
+    # -- representation spaces ------------------------------------------------
+
+    def space_enabled(self, name: str) -> bool:
+        """Whether ``[spaces.<name>].enabled`` switches that space on."""
+        if name not in SPACE_NAMES:
+            raise ConfigError(f"unknown representation space '{name}'")
+        return self.get(f"spaces.{name}.enabled", True) is True
+
+    @property
+    def enabled_spaces(self) -> list[str]:
+        """The enabled spaces, in :data:`SPACE_NAMES` order."""
+        return [name for name in SPACE_NAMES if self.space_enabled(name)]
+
     # -- OpenAlex identity and credentials ------------------------------------
 
     @property
@@ -599,7 +630,57 @@ def load_config(path: str | os.PathLike | None = None,
             f"{', '.join(f'[source.fields].{f}' for f in missing_fields)}"
         )
 
+    _check_spaces(user, cfg, config_path)
+
     return cfg
+
+
+def _check_spaces(user: dict, cfg: CorpusConfig, where) -> None:
+    """Refuse a ``[spaces]`` section that would silently not say what it means.
+
+    * ``[spaces]`` entries must be tables named after a known space: a bare
+      ``semantic = false`` or a misspelt ``[spaces.lexcial]`` would otherwise
+      merge without effect, and the space the user switched off would stay on.
+    * A key inside a known space that is not one of its settings — a misspelt
+      ``enable = false`` — merges in and is never read, so it is warned about
+      exactly as an unknown top-level section is.
+    * ``enabled`` must be a boolean: ``enabled = "false"`` is a non-empty
+      string and would read as on.
+    * At least one space must be enabled — there would be nothing to build a
+      graph from.
+    """
+    declared = user.get("spaces")
+    if declared is not None:
+        if not isinstance(declared, dict):
+            raise ConfigError(
+                f"{where}: [spaces] must be a table of [spaces.<name>] tables, "
+                f"not {declared!r}")
+        known = ", ".join(SPACE_NAMES)
+        for name, value in declared.items():
+            if name not in SPACE_NAMES:
+                raise ConfigError(
+                    f"{where}: [spaces.{name}] is not a representation space "
+                    f"(known spaces: {known})")
+            if not isinstance(value, dict):
+                raise ConfigError(
+                    f"{where}: [spaces].{name} must be a table — write "
+                    f"[spaces.{name}] with enabled = true or false, not "
+                    f"{name} = {value!r}")
+            unknown = sorted(set(value) - set(DEFAULTS["spaces"][name]))
+            if unknown:
+                print(f"  warning: {where}: ignoring unknown key(s) in "
+                      f"[spaces.{name}]: {', '.join(unknown)}", file=sys.stderr)
+    for name in SPACE_NAMES:
+        value = cfg.get(f"spaces.{name}.enabled", True)
+        if not isinstance(value, bool):
+            raise ConfigError(
+                f"{where}: [spaces.{name}].enabled must be true or false, "
+                f"not {value!r}")
+    if not cfg.enabled_spaces:
+        raise ConfigError(
+            f"{where}: [spaces] enables no representation space — set "
+            + ", ".join(f"[spaces.{name}].enabled" for name in SPACE_NAMES)
+            + " so that at least one is true")
 
 
 _CACHE: dict[tuple, CorpusConfig] = {}
@@ -650,6 +731,7 @@ if __name__ == "__main__":                                       # pragma: no co
     print(f"configuration: {cfg._where()}")
     print(f"corpus:        {cfg.name} (slug {cfg.slug}, prefix {cfg.prefix})")
     print(f"output dir:    {cfg.output_dir_path}")
+    print(f"spaces:        {', '.join(cfg.enabled_spaces)}")
     print(f"source:        {cfg.source_path}")
     print("artifacts:")
     for artifact_key in ARTIFACT_TEMPLATES:

@@ -28,6 +28,7 @@ Usage:
 import argparse
 import numpy as np
 
+import alignment
 import corpus_config
 import paper_identity
 
@@ -45,7 +46,7 @@ def load_rows():
         corpus_config.fail(str(exc))
     print(f"Loading entries from {path}…")
     print(f"  {len(rows)} entries loaded")
-    return rows
+    return rows, path
 
 
 def write_index(rows, *, verify):
@@ -80,9 +81,10 @@ def main():
     args = ap.parse_args()
 
     CFG.ensure_output_dir()
-    rows = load_rows()
+    rows, source = load_rows()
 
     if args.index_only:
+        # No array is written, so no build record is either.
         rebuilt = write_index(rows, verify=True)
         print(f"Written {OUTPUT_IDX} — {len(rebuilt)} rows, "
               "no embedding array touched")
@@ -114,11 +116,21 @@ def main():
         norm="l2",           # L2-normalised → cosine similarity == dot product
     )
     mat = vec.fit_transform(texts).toarray().astype(np.float32)
+    # The old record goes before the array is replaced, and the new one is
+    # written after it in this same run: a run that dies in between leaves an
+    # unrecorded array, which the guard refuses, never a new array beside an
+    # old record.
+    alignment.discard_build_record(CFG, "lexical_embeddings")
     np.save(OUTPUT_NPY, mat)
+    record = alignment.write_build_record(
+        CFG, "lexical_embeddings",
+        [row.get(paper_identity.ID_COLUMN) for row in rows], source=source)
 
     print(f"\nDone. Embeddings shape: {mat.shape}")
     print(f"  {OUTPUT_NPY}  — float32 array, one L2-normalised TF-IDF row per entry")
     print(f"  {OUTPUT_IDX} — index mapping row number to entry metadata")
+    print(f"  {record} — build record: the {paper_identity.ID_COLUMN} sequence "
+          "the array was built from")
 
 
 if __name__ == "__main__":

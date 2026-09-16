@@ -27,6 +27,7 @@ import argparse
 import numpy as np
 from tqdm import tqdm
 
+import alignment
 import corpus_config
 import paper_identity
 
@@ -72,7 +73,7 @@ def load_rows():
         corpus_config.fail(str(exc))
     print(f"Loading entries from {path}...")
     print(f"  {len(rows)} entries loaded")
-    return rows
+    return rows, path
 
 
 def write_index(rows, *, verify):
@@ -120,18 +121,20 @@ def main():
     args = parser.parse_args()
 
     output_npy = OUTPUT_NPY_FT if args.finetuned else OUTPUT_NPY
+    array_key = "finetuned_embeddings" if args.finetuned else "semantic_embeddings"
 
     CFG.ensure_output_dir()
 
     if args.index_only:
-        rows = load_rows()
+        # No array is written, so no build record is either.
+        rows, _ = load_rows()
         rebuilt = write_index(rows, verify=True)
         print(f"Written {OUTPUT_IDX} — {len(rebuilt)} rows, "
               "no embedding array touched")
         return
 
     tokenizer, model, device = load_model(finetuned=args.finetuned)
-    rows = load_rows()
+    rows, source = load_rows()
 
     # Build input texts: title + SEP + abstract
     texts = [
@@ -151,11 +154,21 @@ def main():
         all_embeddings.append(emb)
 
     embeddings = np.vstack(all_embeddings)
+    # The old record goes before the array is replaced, and the new one is
+    # written after it in this same run: a run that dies in between leaves an
+    # unrecorded array, which the guard refuses, never a new array beside an
+    # old record.
+    alignment.discard_build_record(CFG, array_key)
     np.save(output_npy, embeddings)
+    record = alignment.write_build_record(
+        CFG, array_key,
+        [row.get(paper_identity.ID_COLUMN) for row in rows], source=source)
 
     print(f"\nDone. Embeddings shape: {embeddings.shape}")
     print(f"  {output_npy}  — float32 array, one row per entry")
     print(f"  {OUTPUT_IDX} — index mapping row number to entry metadata")
+    print(f"  {record} — build record: the {paper_identity.ID_COLUMN} sequence "
+          "the array was built from")
 
 
 if __name__ == "__main__":
