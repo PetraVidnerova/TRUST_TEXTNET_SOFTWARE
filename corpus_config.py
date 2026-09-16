@@ -58,6 +58,8 @@ __all__ = [
     "ConfigError",
     "CorpusConfig",
     "add_config_argument",
+    "check_positive_int",
+    "check_strategy",
     "load_config",
     "load_or_exit",
 ]
@@ -131,6 +133,18 @@ DEFAULTS: dict = {
             "viewer_min": 0.92,
             "viewer_default": 0.93,
             "viewer_steps": [0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98],
+            # How this space's similarity graph is built.  "threshold" keeps
+            # every pair at or above `threshold`; "knn" keeps each row's
+            # `knn_k` nearest neighbours instead, which is what bounds the edge
+            # count on a large corpus.  `block` is rows per pass: the
+            # similarity scratch is min(block, N) x N floats instead of the
+            # dense N x N — so a corpus smaller than `block` is still one
+            # block.  kNN costs more on top of that (an int64 index array twice
+            # the block's size, plus the whole edge accumulator); see
+            # graph_construction.py.
+            "strategy": "threshold",
+            "knn_k": 15,
+            "block": 1024,
         },
         "lexical": {
             "enabled": True,
@@ -144,6 +158,9 @@ DEFAULTS: dict = {
             "viewer_min": 0.08,
             "viewer_default": 0.12,
             "viewer_steps": [0.08, 0.10, 0.12, 0.15, 0.20],
+            "strategy": "threshold",
+            "knn_k": 15,
+            "block": 1024,
         },
         "finetuned": {
             "enabled": True,
@@ -151,6 +168,9 @@ DEFAULTS: dict = {
             "viewer_min": 0.92,
             "viewer_default": 0.93,
             "viewer_steps": [0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98],
+            "strategy": "threshold",
+            "knn_k": 15,
+            "block": 1024,
             # Coupling-supervised LoRA fine-tuning hyperparameters.
             "epochs": 3,
             "learning_rate": 2e-5,
@@ -278,6 +298,16 @@ SOURCE_FIELD_ALIASES = {PAPER_ID_FIELD: "key"}
 # fine-tuned space after the semantic one it derives from, the lexical one last.
 SPACE_NAMES = ("semantic", "finetuned", "lexical")
 
+# Graph-construction strategies a space may select.  The names and the defaults
+# live here rather than in graph_construction.py so that a configuration is
+# validated at load time without importing scikit-learn to do it.
+STRATEGY_THRESHOLD = "threshold"
+STRATEGY_KNN = "knn"
+GRAPH_STRATEGIES = (STRATEGY_THRESHOLD, STRATEGY_KNN)
+# Rows per similarity pass, and neighbours per row under the kNN strategy.
+DEFAULT_GRAPH_BLOCK = 1024
+DEFAULT_KNN_K = 15
+
 # Canonical schema written by ingest, in order.
 CANONICAL_FIELDS = [PAPER_ID_FIELD,
                     "authors", "year", "title", "journal", "volume", "issue",
@@ -287,6 +317,33 @@ CANONICAL_FIELDS = [PAPER_ID_FIELD,
 def source_field_name(canonical: str) -> str:
     """The ``[source.fields]`` key that supplies ``canonical``."""
     return SOURCE_FIELD_ALIASES.get(canonical, canonical)
+
+
+def check_strategy(value, where: str) -> str:
+    """Validate a graph-construction strategy, naming the known ones if it is not.
+
+    A misspelt or invented strategy must be refused where it is written, not
+    discovered halfway through a pass over the embeddings.
+    """
+    if not isinstance(value, str) or value not in GRAPH_STRATEGIES:
+        raise ConfigError(
+            f"{where} must be one of "
+            + ", ".join(repr(name) for name in GRAPH_STRATEGIES)
+            + f", not {value!r}")
+    return value
+
+
+def check_positive_int(value, where: str) -> int:
+    """Validate a count knob, naming the key when it is not a positive integer.
+
+    ``bool`` is an ``int`` in Python, so ``knn_k = true`` would otherwise read
+    as one neighbour.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{where} must be an integer, not {value!r}")
+    if value < 1:
+        raise ConfigError(f"{where} must be at least 1, not {value!r}")
+    return value
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -646,6 +703,9 @@ def _check_spaces(user: dict, cfg: CorpusConfig, where) -> None:
       exactly as an unknown top-level section is.
     * ``enabled`` must be a boolean: ``enabled = "false"`` is a non-empty
       string and would read as on.
+    * ``strategy`` must name a strategy that exists, and ``knn_k`` and ``block``
+      must be positive integers — a graph built from ``strategy = "ann"`` or
+      ``knn_k = 0`` is not a graph the user asked for.
     * At least one space must be enabled — there would be nothing to build a
       graph from.
     """
@@ -676,6 +736,12 @@ def _check_spaces(user: dict, cfg: CorpusConfig, where) -> None:
             raise ConfigError(
                 f"{where}: [spaces.{name}].enabled must be true or false, "
                 f"not {value!r}")
+        check_strategy(cfg.get(f"spaces.{name}.strategy", STRATEGY_THRESHOLD),
+                       f"{where}: [spaces.{name}].strategy")
+        check_positive_int(cfg.get(f"spaces.{name}.knn_k", DEFAULT_KNN_K),
+                           f"{where}: [spaces.{name}].knn_k")
+        check_positive_int(cfg.get(f"spaces.{name}.block", DEFAULT_GRAPH_BLOCK),
+                           f"{where}: [spaces.{name}].block")
     if not cfg.enabled_spaces:
         raise ConfigError(
             f"{where}: [spaces] enables no representation space — set "

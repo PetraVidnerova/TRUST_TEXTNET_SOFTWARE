@@ -14,6 +14,12 @@ configuration (see corpus_config.py). Each representation space carries its own
 similarity threshold: lexical and semantic cosines live roughly 1.5 orders of
 magnitude apart.
 
+The louvain_* similarity graphs are built by graph_construction.py, a row block
+at a time, so the similarity scratch is min(block, N) x N instead of the dense
+N x N (kNN adds an int64 index array and the edge accumulator on top). Each
+space decides for itself whether its graph is every pair above its threshold or
+each paper's nearest neighbours (`[spaces.<name>].strategy`).
+
 Output: the configured "clusters" artifact, with one cluster_* column per
 method that has been run (−1 = noise).  The table carries each paper's
 `paper_id` through from the index, so downstream joins are by identity; row
@@ -41,6 +47,7 @@ import hdbscan
 from collections import Counter
 
 import corpus_config
+import graph_construction
 import paper_identity
 
 CFG = corpus_config.load_or_exit()
@@ -222,63 +229,51 @@ def _louvain_on_graph(G, n_nodes, order):
     return labels
 
 
+def _similarity_graph(embeddings, space, threshold):
+    """The similarity graph of one representation space, built edge by edge.
+
+    graph_construction decides *which* edges from `[spaces.<space>]` — the
+    threshold strategy with this space's own threshold, or kNN — and emits them
+    a row block at a time, so a corpus of ten thousand papers never costs an
+    N x N matrix here.  Insertion order does not matter: `_louvain_on_graph`
+    rebuilds the graph in canonical order before running Louvain.
+    """
+    import networkx as nx
+    print(f"  Building similarity graph "
+          f"({graph_construction.describe(CFG, space, threshold)})…")
+    G = nx.Graph()
+    G.add_nodes_from(range(len(embeddings)))
+    for i, j, w in graph_construction.iter_edges_for_space(
+            CFG, space, embeddings, threshold=threshold):
+        G.add_edge(i, j, weight=w)
+    print(f"  {G.number_of_edges()} edges")
+    return G
+
+
 def run_louvain_embeddings(order):
     """Louvain on cosine-similarity graph (SPECTER2 embeddings)."""
-    import networkx as nx
-    from sklearn.metrics.pairwise import cosine_similarity
     threshold = EMB_THRESHOLD
     print("Louvain (embeddings): loading embeddings…")
     embeddings = np.load(EMBEDDINGS_FILE).astype(np.float32)
-    sim_matrix = cosine_similarity(embeddings)
-    print(f"  Building similarity graph (threshold={threshold})…")
-    G = nx.Graph()
-    G.add_nodes_from(range(len(embeddings)))
-    i_idx, j_idx = np.triu_indices(len(embeddings), k=1)
-    sims = sim_matrix[i_idx, j_idx]
-    mask = sims >= threshold
-    for i, j, w in zip(i_idx[mask], j_idx[mask], sims[mask]):
-        G.add_edge(int(i), int(j), weight=float(w))
-    print(f"  {G.number_of_edges()} edges")
+    G = _similarity_graph(embeddings, "semantic", threshold)
     return _louvain_on_graph(G, len(embeddings), order)
 
 
 def run_louvain_embeddings_ft(order):
     """Louvain on cosine-similarity graph (fine-tuned SPECTER2 embeddings)."""
-    import networkx as nx
-    from sklearn.metrics.pairwise import cosine_similarity
     threshold = EMB_FT_THRESHOLD
     print("Louvain (fine-tuned embeddings): loading embeddings…")
     embeddings = np.load(EMBEDDINGS_FT_FILE).astype(np.float32)
-    sim_matrix = cosine_similarity(embeddings)
-    print(f"  Building similarity graph (threshold={threshold})…")
-    G = nx.Graph()
-    G.add_nodes_from(range(len(embeddings)))
-    i_idx, j_idx = np.triu_indices(len(embeddings), k=1)
-    sims = sim_matrix[i_idx, j_idx]
-    mask = sims >= threshold
-    for i, j, w in zip(i_idx[mask], j_idx[mask], sims[mask]):
-        G.add_edge(int(i), int(j), weight=float(w))
-    print(f"  {G.number_of_edges()} edges")
+    G = _similarity_graph(embeddings, "finetuned", threshold)
     return _louvain_on_graph(G, len(embeddings), order)
 
 
 def run_louvain_tfidf(order):
     """Louvain on cosine-similarity graph (TF-IDF embeddings)."""
-    import networkx as nx
-    from sklearn.metrics.pairwise import cosine_similarity
     threshold = TFIDF_THRESHOLD
     print("Louvain (TF-IDF): loading embeddings…")
     embeddings = np.load(TFIDF_FILE).astype(np.float32)
-    sim_matrix = cosine_similarity(embeddings)
-    print(f"  Building similarity graph (threshold={threshold})…")
-    G = nx.Graph()
-    G.add_nodes_from(range(len(embeddings)))
-    i_idx, j_idx = np.triu_indices(len(embeddings), k=1)
-    sims = sim_matrix[i_idx, j_idx]
-    mask = sims >= threshold
-    for i, j, w in zip(i_idx[mask], j_idx[mask], sims[mask]):
-        G.add_edge(int(i), int(j), weight=float(w))
-    print(f"  {G.number_of_edges()} edges")
+    G = _similarity_graph(embeddings, "lexical", threshold)
     return _louvain_on_graph(G, len(embeddings), order)
 
 

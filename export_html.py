@@ -25,11 +25,11 @@ import os
 import re
 import numpy as np
 import pandas as pd
-from sklearn.metrics.pairwise import cosine_similarity
 from pyvis.network import Network
 from tqdm import tqdm
 
 import corpus_config
+import graph_construction
 import paper_identity
 
 CFG = corpus_config.load_or_exit()
@@ -285,17 +285,35 @@ def load_cluster_data():
     return result
 
 
-def build_similarity_edges(embeddings, sim_min):
-    """Return compact list of [from, to, sim_value] for all pairs >= sim_min.
-    Edge visual properties are computed client-side to keep the file small."""
-    print(f"Computing cosine similarity edges (min={sim_min})…")
-    sim_matrix = cosine_similarity(embeddings)
-    i_idx, j_idx = np.triu_indices(len(embeddings), k=1)
-    sims = sim_matrix[i_idx, j_idx]
-    mask = sims >= sim_min
-    ei, ej, es = i_idx[mask], j_idx[mask], sims[mask]
-    edges = [[int(ei[k]), int(ej[k]), round(float(es[k]), 4)] for k in range(len(ei))]
-    print(f"  {len(edges)} similarity edges pre-computed (min={sim_min})")
+def build_similarity_edges(embeddings, sim_min, space):
+    """Return compact list of [from, to, sim_value] for `space`'s edges.
+
+    How the edges are chosen is that space's business: `[spaces.<space>]`
+    selects the threshold strategy (every pair at or above `sim_min`, which is
+    the space's `viewer_min`) or the kNN strategy (each row's nearest
+    neighbours, which is what bounds the edge count on a large corpus).
+    graph_construction builds them a row block at a time, so no N x N matrix is
+    allocated here however big the corpus is.  Edge visual properties are still
+    computed client-side to keep the file small.
+    """
+    how = graph_construction.describe(CFG, space, sim_min)
+    print(f"Computing {space} similarity edges ({how})…")
+    if graph_construction.strategy_for(CFG, space) == "knn":
+        # The viewer is still a threshold viewer: its slider offers this
+        # space's viewer_steps, it drops any edge below the threshold in force
+        # and it normalises edge length against viewer_min.  A kNN pool holds
+        # edges below viewer_min — that is the point of kNN — so those are
+        # embedded but hidden at the very first step, and their normalised
+        # length goes negative.  Teaching the viewer about kNN is story 5.
+        print(f"  warning: [spaces.{space}].strategy = \"knn\", but the viewer "
+              f"filters by threshold: edges below viewer_min ({sim_min}) are "
+              "embedded yet hidden at every slider step, and their lengths "
+              "normalise negative. The kNN pool is correct; its display is "
+              "not — teaching the viewer about kNN is story 5.")
+    edges = [[i, j, round(w, 4)] for i, j, w in
+             graph_construction.iter_edges_for_space(
+                 CFG, space, embeddings, threshold=sim_min)]
+    print(f"  {len(edges)} similarity edges pre-computed ({how})")
     return edges
 
 
@@ -389,7 +407,8 @@ def main():
     clf_node_data, clf_reasons, clf_thesis_labels, clf_sources = load_clf_data(paper_ids)
     cluster_data = load_cluster_data()
 
-    sim_edges            = build_similarity_edges(embeddings, SIM_PRECOMPUTE_MIN)
+    sim_edges            = build_similarity_edges(embeddings, SIM_PRECOMPUTE_MIN,
+                                                  "semantic")
     kw_edges, max_shared = build_keyword_edges(len(index))
     cp_edges, max_coupling = build_coupling_edges()
 
@@ -397,7 +416,8 @@ def main():
     if os.path.exists(EMBEDDINGS_FT_FILE):
         print("Loading fine-tuned embeddings…")
         embeddings_ft = np.load(EMBEDDINGS_FT_FILE).astype(np.float32)
-        sim_edges_ft = build_similarity_edges(embeddings_ft, SIM_PRECOMPUTE_MIN)
+        sim_edges_ft = build_similarity_edges(embeddings_ft, SIM_PRECOMPUTE_MIN,
+                                              "finetuned")
     else:
         print(f"  {EMBEDDINGS_FT_FILE} not found — FT edges disabled.")
 
@@ -405,7 +425,8 @@ def main():
     if os.path.exists(TFIDF_FILE):
         print("Loading TF-IDF embeddings…")
         embeddings_tfidf = np.load(TFIDF_FILE).astype(np.float32)
-        tfidf_edges = build_similarity_edges(embeddings_tfidf, TFIDF_PRECOMPUTE_MIN)
+        tfidf_edges = build_similarity_edges(embeddings_tfidf,
+                                             TFIDF_PRECOMPUTE_MIN, "lexical")
     else:
         print(f"  {TFIDF_FILE} not found — TF-IDF edges disabled.")
 

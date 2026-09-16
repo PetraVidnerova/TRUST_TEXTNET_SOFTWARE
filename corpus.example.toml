@@ -70,6 +70,18 @@ max_retries   = 6
 # and the coupling matrix, is proven against the canonical corpus by
 # `verify_alignment.py` through the build record its writer leaves beside it;
 # `rebuild_spaces.py` rebuilds the enabled spaces and runs that check.
+#
+# `strategy` says how that space's similarity graph is built, and is per space
+# because thresholds are: "threshold" keeps every pair whose cosine is at or
+# above `threshold`, "knn" keeps each paper's `knn_k` nearest neighbours
+# instead (symmetrised by union), which is what bounds the edge count on a
+# large corpus.
+#
+# `block` is rows per pass.  The similarity scratch is min(block, N) x N floats
+# instead of the dense N x N, so a corpus smaller than `block` is still one
+# block; lower it on a small machine and raise it for speed.  kNN costs more
+# than that — an int64 index array twice the block's size, plus the whole edge
+# accumulator — so lower `block` first if kNN runs you out of memory.
 [spaces.semantic]
 enabled        = true
 base_model     = "allenai/specter2_base"
@@ -80,6 +92,9 @@ threshold      = 0.94
 viewer_min     = 0.92
 viewer_default = 0.93
 viewer_steps   = [0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98]
+strategy       = "threshold"   # or "knn"
+knn_k          = 15
+block          = 1024
 
 [spaces.lexical]
 enabled      = true
@@ -92,6 +107,9 @@ threshold      = 0.10
 viewer_min     = 0.08
 viewer_default = 0.12
 viewer_steps   = [0.08, 0.10, 0.12, 0.15, 0.20]
+strategy       = "threshold"
+knn_k          = 15
+block          = 1024
 
 [spaces.finetuned]
 # Needs the adapter in `adapter_dir` (see [artifacts] above).
@@ -100,6 +118,9 @@ threshold      = 0.94
 viewer_min     = 0.92
 viewer_default = 0.93
 viewer_steps   = [0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98]
+strategy       = "threshold"
+knn_k          = 15
+block          = 1024
 # Coupling-supervised LoRA fine-tuning (the one stage that wants a GPU).
 epochs        = 3
 learning_rate = 2e-5

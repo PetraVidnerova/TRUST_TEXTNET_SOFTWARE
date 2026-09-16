@@ -397,6 +397,38 @@ def test_shuffled_reingest_preserves_paper_to_cluster_when_connected(
     assert partition(connected_ordered) == partition(connected_reordered)
 
 
+# The same corpus, but with the lexical space asking for a k-nearest graph
+# instead of a threshold one.  k = 3 on 24 papers is far sparser than the
+# threshold graph, so the two partitions cannot coincide by accident.
+KNN_CONFIG = CONNECTED_CONFIG.replace(
+    "    min_df    = 1",
+    '    min_df    = 1\n    strategy  = "knn"\n    knn_k     = 3')
+
+
+def test_louvain_honours_the_spaces_graph_strategy(connected_ordered):
+    """`[spaces.<name>].strategy` has to reach the clusterer.
+
+    The threshold is passed in by the caller and every space ships the same
+    default strategy and block, so a builder wired to the wrong space produces
+    identical output. Changing one space's *strategy* is what makes the wiring
+    observable.
+    """
+    root = connected_ordered
+    by_threshold = partition(root)
+
+    (root / "corpus.toml").write_text(textwrap.dedent(KNN_CONFIG), encoding="utf-8")
+    run("cluster_papers.py", "--method", "louvain_tfidf", cwd=root)
+    by_knn = partition(root)
+
+    rows = read_csv(derived(root, "Mini_clusters.csv"))
+    assert {row[ID] for row in rows} == {r["Key"] for r in connected_rows()}
+    assert all(row["cluster_louvain_tfidf"] not in ("", "-1") for row in rows), \
+        "a paper was left unplaced by the k-nearest graph"
+    assert by_knn != by_threshold, \
+        "the k-nearest graph gave the threshold graph's partition — " \
+        "strategy never reached run_louvain_tfidf"
+
+
 def id_to_cluster(root: Path, column: str) -> dict[str, str]:
     return {row[ID]: row[column]
             for row in read_csv(derived(root, "Mini_clusters.csv"))}
@@ -519,6 +551,44 @@ def test_graph_annotations_land_on_the_right_paper(fixture, request):
     for node, row in enumerate(index):
         assert clf[str(node)]["1"]["claude"] == classification_for(row[ID]), (
             f"node {node} ({row[ID]}) carries another paper's classification")
+
+
+def test_graph_edge_pools_are_the_configured_spaces_edges(ordered):
+    """Each pool must be *that space's* edges, at *that space's* viewer_min.
+
+    Nothing else here looks at the edges, so a call wired to the wrong space —
+    the lexical pool built at the semantic viewer_min, say, which against
+    TF-IDF cosines near 0.02 yields nothing at all — would leave the graph
+    empty of lexical edges and every other test green.
+    """
+    import numpy as np
+    import graph_construction
+
+    root = ordered
+    # The semantic array here is a copy of the lexical one, so give the
+    # semantic space a viewer_min those vectors can clear — an empty pool
+    # compared against an empty expectation would prove nothing — and one that
+    # differs from the lexical space's, so the two pools cannot coincide.  The
+    # corpus's cosines are bimodal: 66 pairs clear 0.02, only the 18
+    # within-group ones clear the lexical default of 0.08.
+    (root / "corpus.toml").write_text(
+        textwrap.dedent(CONFIG) + '\n[spaces.semantic]\nviewer_min = 0.02\n',
+        encoding="utf-8")
+    html = graph_of(root)
+    cfg = corpus_config.load_config(cwd=root)
+
+    for const, space, array in [("SIM_EDGES", "semantic", "specter2_embeddings.npy"),
+                                ("TFIDF_EDGES", "lexical", "tfidf_embeddings.npy")]:
+        embeddings = np.load(derived(root, array)).astype(np.float32)
+        expected = [[i, j, round(w, 4)] for i, j, w in
+                    graph_construction.edges_for_space(
+                        cfg, space, embeddings,
+                        threshold=float(cfg.get(f"spaces.{space}.viewer_min")))]
+        assert expected, f"the {space} space produced no edges to compare"
+        assert js_const(html, const) == expected, (
+            f"{const} is not the {space} space's edges at its viewer_min")
+    assert js_const(html, "SIM_EDGES") != js_const(html, "TFIDF_EDGES"), \
+        "the two pools coincide, so this test cannot tell them apart"
 
 
 # ── Bibliographic coupling stays aligned ─────────────────────────────────────
