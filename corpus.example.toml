@@ -49,10 +49,14 @@ abstract = "Abstract Note"
 # `adapter_out_dir` is where `finetune_specter2.py` writes a new one. They are
 # separate on purpose, so training never overwrites the adapter in use — point
 # `adapter_dir` at a fresh run once it is worth embedding with.
+# `layout_semantic` / `layout_finetuned` / `layout_lexical` are the per-space
+# `paper_id,x,y` layout caches graph_layout.py writes for a corpus above
+# `[viewer].layout_min_nodes`.
 # [artifacts]
 # clusters        = "clusters-v2.csv"
 # adapter_dir     = "finnedtuned_model"
 # adapter_out_dir = "specter2_finetuned"
+# layout_semantic = "Cognition_layout.csv"
 
 [openalex]
 # Required by every stage that queries OpenAlex — it identifies you to the
@@ -162,6 +166,11 @@ min_df                   = 2
 nr_topics                = "auto"
 random_state             = 42
 
+# The exported graph page.  Every gate below defaults above ARTCON's 704
+# papers, so a small corpus keeps today's behaviour exactly: no coordinates are
+# shipped, vis.js lays the graph out in the browser as it always has, and no
+# pool is truncated.  They exist for the corpus a browser could not otherwise
+# open — one self-contained file at every size, and no server at any size.
 [viewer]
 year_min            = 1987
 year_max            = 2025
@@ -169,6 +178,34 @@ min_shared_keywords = 2
 min_shared_refs     = 3
 keyword_steps       = [1, 2, 3]
 coupling_steps      = [2, 3, 5, 10]
+# At or above this many papers the layout is computed before the file ships
+# (UMAP over the semantic space, in canonical `paper_id` order, cached as
+# `<prefix>_layout*.csv`) and the page opens frozen and framed; "▶ Resume"
+# starts the physics if the reader wants it.  The cache is keyed by `paper_id`
+# alone, so changing the knobs below does not invalidate it — re-export with
+# `--refresh-layout`.
+layout_min_nodes    = 2000
+# Most edges drawn at once.  The page carries an "edges drawn" selector, so a
+# reader can trade detail for responsiveness without re-exporting; when a pool
+# is larger than what is drawn, the strongest edges win and the count says
+# "X of Y".
+max_display_edges   = 100000
+# Most edges embedded in any one pool — similarity, keyword or coupling.  A
+# threshold pool at ten thousand papers is ~20M edges; rather than write a file
+# no browser opens, the export refuses that *space* and tells you to set
+# [spaces.<name>].strategy = "knn", and the other spaces are still exported.  A
+# keyword or coupling pool over the same budget is omitted with the reason
+# shown in the page.
+max_embedded_edges  = 1000000
+# The keyword-overlap pool is built pairwise and the coupling pool is
+# unbounded; above this many papers both modes are omitted, with the reason
+# printed and shown in the page itself.
+quadratic_max_nodes = 2000
+# UMAP knobs for the precomputed layout.
+layout_n_neighbors  = 15
+layout_min_dist     = 0.1
+layout_random_state = 42
+layout_scale        = 2000.0
 
 # Optional: classifications produced outside the framework, joined on the
 # `key` field above.  The first existing path of each source wins; a source

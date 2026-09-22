@@ -577,17 +577,18 @@ def test_graph_edge_pools_are_the_configured_spaces_edges(ordered):
     html = graph_of(root)
     cfg = corpus_config.load_config(cwd=root)
 
-    for const, space, array in [("SIM_EDGES", "semantic", "specter2_embeddings.npy"),
-                                ("TFIDF_EDGES", "lexical", "tfidf_embeddings.npy")]:
+    pools = js_const(html, "POOLS")
+    for mode, space, array in [("sim", "semantic", "specter2_embeddings.npy"),
+                               ("tfidf", "lexical", "tfidf_embeddings.npy")]:
         embeddings = np.load(derived(root, array)).astype(np.float32)
         expected = [[i, j, round(w, 4)] for i, j, w in
                     graph_construction.edges_for_space(
                         cfg, space, embeddings,
                         threshold=float(cfg.get(f"spaces.{space}.viewer_min")))]
         assert expected, f"the {space} space produced no edges to compare"
-        assert js_const(html, const) == expected, (
-            f"{const} is not the {space} space's edges at its viewer_min")
-    assert js_const(html, "SIM_EDGES") != js_const(html, "TFIDF_EDGES"), \
+        assert pools[mode]["edges"] == expected, (
+            f"POOLS.{mode} is not the {space} space's edges at its viewer_min")
+    assert pools["sim"]["edges"] != pools["tfidf"]["edges"], \
         "the two pools coincide, so this test cannot tell them apart"
 
 

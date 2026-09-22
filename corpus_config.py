@@ -58,6 +58,8 @@ __all__ = [
     "ConfigError",
     "CorpusConfig",
     "add_config_argument",
+    "check_non_negative_int",
+    "check_number",
     "check_positive_int",
     "check_strategy",
     "load_config",
@@ -220,6 +222,34 @@ DEFAULTS: dict = {
         "min_shared_refs": 3,
         "keyword_steps": [1, 2, 3],
         "coupling_steps": [2, 3, 5, 10],
+        # Scale gates for the exported viewer.  Every default here is above
+        # ARTCON's 704 papers and its densest pool, so ARTCON exports exactly
+        # what it exported before these keys existed; they only bite a corpus
+        # the browser could not otherwise open.
+        #
+        # At or above this many papers the layout is precomputed (see
+        # graph_layout.py) and the page starts frozen instead of asking vis.js
+        # to force-lay-out the corpus on load.
+        "layout_min_nodes": 2000,
+        # Most edges drawn at once.  The reader can lower it in the page; the
+        # strongest edges up to the limit are the ones drawn, and the count
+        # says "X of Y".
+        "max_display_edges": 100000,
+        # Most edges embedded in the file for one space.  A threshold pool at
+        # ten thousand papers is ~20M edges; the export refuses that space and
+        # names [spaces.<name>].strategy = "knn" rather than writing a file no
+        # browser will open.
+        "max_embedded_edges": 1000000,
+        # The keyword-overlap pool is built by a pairwise loop and the coupling
+        # pool is unbounded; above this many papers both modes are omitted with
+        # the reason printed and shown in the page.
+        "quadratic_max_nodes": 2000,
+        # UMAP knobs for the precomputed layout (export_gephi.py's recipe).
+        "layout_n_neighbors": 15,
+        "layout_min_dist": 0.1,
+        "layout_random_state": 42,
+        # Side of the box the layout is fitted into, in vis.js coordinates.
+        "layout_scale": 2000.0,
     },
     "annotation": {
         # The stance/annotation layer is opt-in: with none of these files
@@ -268,6 +298,11 @@ ARTIFACT_TEMPLATES: dict[str, str] = {
     "topic_labels": "topic_labels.json",
     "topic_labels_ft": "topic_labels_ft.json",
     "topic_labels_lexical": "topic_labels_tfidf.json",
+    # Pre-computed 2-D node positions, per space: `paper_id,x,y`, keyed by
+    # identifier so a re-ingest cannot move one paper's position onto another.
+    "layout_semantic": "{prefix}_layout.csv",
+    "layout_finetuned": "{prefix}_layout_ft.csv",
+    "layout_lexical": "{prefix}_layout_tfidf.csv",
     # The LoRA adapter directory `embed_specter2.py --finetuned` reads.
     "adapter_dir": "finnedtuned_model",
     # Where finetune_specter2.py writes a freshly trained adapter.  Deliberately
@@ -344,6 +379,33 @@ def check_positive_int(value, where: str) -> int:
     if value < 1:
         raise ConfigError(f"{where} must be at least 1, not {value!r}")
     return value
+
+
+def check_non_negative_int(value, where: str) -> int:
+    """Validate a knob that may legitimately be zero (a random seed, say)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{where} must be an integer, not {value!r}")
+    if value < 0:
+        raise ConfigError(f"{where} must not be negative, not {value!r}")
+    return value
+
+
+def check_number(value, where: str, *, minimum=None, positive: bool = False) -> float:
+    """Validate a real-valued knob, naming the key when it is not one.
+
+    TOML gives back ``int`` for ``1`` and ``float`` for ``1.0``; both are fine
+    here, but ``true`` is neither however much Python disagrees.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{where} must be a number, not {value!r}")
+    number = float(value)
+    if number != number:                                          # NaN
+        raise ConfigError(f"{where} must be a number, not {value!r}")
+    if positive and number <= 0:
+        raise ConfigError(f"{where} must be greater than 0, not {value!r}")
+    if minimum is not None and number < minimum:
+        raise ConfigError(f"{where} must be at least {minimum}, not {value!r}")
+    return number
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -688,6 +750,7 @@ def load_config(path: str | os.PathLike | None = None,
         )
 
     _check_spaces(user, cfg, config_path)
+    _check_viewer(user, cfg, config_path)
 
     return cfg
 
@@ -747,6 +810,53 @@ def _check_spaces(user: dict, cfg: CorpusConfig, where) -> None:
             f"{where}: [spaces] enables no representation space — set "
             + ", ".join(f"[spaces.{name}].enabled" for name in SPACE_NAMES)
             + " so that at least one is true")
+
+
+# [viewer] knob → how it is validated.  A scale gate that is not a number is a
+# gate that never fires, and a viewer that silently draws no edges because
+# `max_display_edges = 0` merged in is worse than a refusal at load.
+_VIEWER_POSITIVE_INTS = ("year_min", "year_max", "min_shared_keywords",
+                         "min_shared_refs", "layout_min_nodes",
+                         "max_display_edges", "max_embedded_edges",
+                         "quadratic_max_nodes", "layout_n_neighbors")
+_VIEWER_STEP_LISTS = ("keyword_steps", "coupling_steps")
+
+
+def _check_viewer(user: dict, cfg: CorpusConfig, where) -> None:
+    """Refuse a ``[viewer]`` section that would silently not say what it means.
+
+    Same shape as :func:`_check_spaces`, and for the same reason: a misspelt key
+    merges in, is never read, and the gate the user thought they had moved stays
+    where it was.  The scale gates are validated here rather than in
+    ``export_html.py`` so that a bad one is refused at load, before an export
+    spends minutes building pools it will not be able to write.
+    """
+    declared = user.get("viewer")
+    if declared is not None:
+        if not isinstance(declared, dict):
+            raise ConfigError(f"{where}: [viewer] must be a table, not {declared!r}")
+        unknown = sorted(set(declared) - set(DEFAULTS["viewer"]))
+        if unknown:
+            print(f"  warning: {where}: ignoring unknown key(s) in [viewer]: "
+                  f"{', '.join(unknown)}", file=sys.stderr)
+
+    for key in _VIEWER_POSITIVE_INTS:
+        check_positive_int(cfg.get(f"viewer.{key}", DEFAULTS["viewer"][key]),
+                           f"{where}: [viewer].{key}")
+    check_non_negative_int(
+        cfg.get("viewer.layout_random_state", DEFAULTS["viewer"]["layout_random_state"]),
+        f"{where}: [viewer].layout_random_state")
+    check_number(cfg.get("viewer.layout_min_dist", DEFAULTS["viewer"]["layout_min_dist"]),
+                 f"{where}: [viewer].layout_min_dist", minimum=0.0)
+    check_number(cfg.get("viewer.layout_scale", DEFAULTS["viewer"]["layout_scale"]),
+                 f"{where}: [viewer].layout_scale", positive=True)
+    for key in _VIEWER_STEP_LISTS:
+        steps = cfg.get(f"viewer.{key}", DEFAULTS["viewer"][key])
+        if not isinstance(steps, list):
+            raise ConfigError(f"{where}: [viewer].{key} must be a list of "
+                              f"numbers, not {steps!r}")
+        for step in steps:
+            check_number(step, f"{where}: [viewer].{key}")
 
 
 _CACHE: dict[tuple, CorpusConfig] = {}
