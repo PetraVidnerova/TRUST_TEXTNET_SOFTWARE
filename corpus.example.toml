@@ -207,21 +207,41 @@ layout_min_dist     = 0.1
 layout_random_state = 42
 layout_scale        = 2000.0
 
-# Optional: classifications produced outside the framework, joined on the
-# `key` field above.  The first existing path of each source wins; a source
-# whose files are all absent is simply left out and its controls are omitted
-# from the exports.  Set `sources = []` to disable annotation entirely.
-[[annotation.sources]]
-name  = "claude"
-label = "Opus"
-paths = ["claude_classifications.json"]
+# Optional: the annotation plugin (annotation.py).  Off by default — with
+# `enabled = false`, or no [annotation] at all, no annotation code runs, no
+# annotation file is opened, and the graph and paper pages carry no stance
+# control; classify_theses.py and export_timeline.py say so and exit 0.
+#
+# Switched on, the corpus brings its own claim set (there is no default one),
+# and papers can be classified against it by zero-shot NLI (classify_theses.py,
+# whose table is the "nli" source) and/or annotated by files produced
+# elsewhere.  Enabled with no claims, with two claims sharing a key, or with a
+# source in any format but JSONL is refused at load.
+[annotation]
+enabled = false
+# Zero-shot NLI model for classify_theses.py (runs on CPU without a GPU).
+nli_model = "cross-encoder/nli-deberta-v3-large"
+# How the NLI table is labelled in the viewer and on the paper pages.
+nli_label = "NLI"
 
-[[annotation.sources]]
-name  = "gemini"
-label = "Gemini"
-paths = ["gemini_classifications.json"]
+# One table per claim.  `key` names the `<key>__stance` / `<key>__score`
+# columns and is what source records refer to; `label` is the short name the
+# UI shows (defaults to the key).
+# [[annotation.claims]]
+# key   = "open_access_helps"
+# topic = "whether open access increases citations"
+# pro   = "Open access increases citations."
+# con   = "Open access does not increase citations."
+# label = "Open access helps?"
 
-[[annotation.sources]]
-name  = "fable"
-label = "Fable"
-paths = ["fable_results.jsonl", "claude_results.jsonl"]
+# External sources, each a JSONL file (relative to this file) with one record
+# per paper and claim, joined on paper_id:
+#   {"paper_id": "2EEBVZXA", "claim": "open_access_helps", "stance": "opposes", "reason": "…"}
+# `stance` is supports / opposes / neutral; `reason` is optional.  Records
+# naming an unknown paper or claim are counted and skipped; malformed lines are
+# reported by number.  Files in other shapes need a corpus-local adapter (see
+# artcon_annotations.py for ARTCON's).  `name` must be unique and not "nli".
+# [[annotation.sources]]
+# name  = "reviewer"
+# label = "Second reader"
+# path  = "reviewer_stances.jsonl"

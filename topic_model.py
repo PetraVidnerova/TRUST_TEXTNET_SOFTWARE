@@ -25,7 +25,6 @@ Usage:
 """
 import argparse
 import json
-import os
 import numpy as np
 import pandas as pd
 from bertopic import BERTopic
@@ -44,7 +43,6 @@ ID_DTYPE = {paper_identity.ID_COLUMN: str}
 EMBEDDINGS_FILE    = CFG.artifact("semantic_embeddings")
 EMBEDDINGS_FT_FILE = CFG.artifact("finetuned_embeddings")
 TFIDF_FILE         = CFG.artifact("lexical_embeddings")
-THESES_FILE        = CFG.artifact("annotations")
 CANONICAL_FILE     = CFG.artifact("canonical")
 INDEX_FILE         = CFG.artifact("index")
 CLUSTERS_FILE      = CFG.artifact("clusters")
@@ -91,7 +89,9 @@ def main():
     print("Loading data…")
     print(f"  Embeddings: {emb_file}")
     embeddings = np.load(emb_file)
-    abs_file = THESES_FILE if os.path.exists(THESES_FILE) else CANONICAL_FILE
+    # Abstracts come from the canonical corpus table — the one every other
+    # table is derived from, and present whether or not annotation is on.
+    abs_file = CANONICAL_FILE
     df = pd.read_csv(abs_file, dtype=ID_DTYPE).fillna("")
     docs = [str(r) if str(r).strip() else "" for r in df["abstract"]]
     print(f"  {len(docs)} documents, {sum(1 for d in docs if not d.strip())} without abstract")

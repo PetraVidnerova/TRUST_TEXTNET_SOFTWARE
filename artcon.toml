@@ -1,0 +1,93 @@
+# ARTCON — the artificial-consciousness corpus, as one configured corpus.
+#
+# The built-in defaults already reproduce ARTCON's filenames and models; what
+# this file adds is ARTCON's annotation layer, which the framework leaves off
+# unless a corpus asks for it.  Run any stage with it:
+#
+#     uv run python3 artcon_annotations.py          # convert the LLM files once
+#     uv run python3 export_html.py --config artcon.toml
+#     uv run python3 export_paper_pages.py --config artcon.toml
+#
+# A bare run (no --config) shows no annotation at all.
+
+[corpus]
+name = "ArtCon"
+output_dir = "."
+
+[source]
+kind = "zotero"
+path = "ArtCon_from_zotero.csv"
+
+[source.fields]
+key      = "Key"
+authors  = "Author"
+year     = "Publication Year"
+title    = "Title"
+journal  = "Publication Title"
+volume   = "Volume"
+issue    = "Issue"
+pages    = "Pages"
+doi      = "DOI"
+url      = "Url"
+abstract = "Abstract Note"
+
+[annotation]
+enabled   = true
+nli_model = "cross-encoder/nli-deberta-v3-large"
+nli_label = "NLI"
+
+# The five claims, in the order the LLM runs numbered them (thesis_id 1–5):
+# artcon_annotations.py maps thesis_id N onto the Nth claim below.
+[[annotation.claims]]
+key   = "current_possibility"
+topic = "whether artificial consciousness is currently possible"
+pro   = "Artificial consciousness is currently possible."
+con   = "Currently, artificial consciousness is not possible."
+label = "Currently possible?"
+
+[[annotation.claims]]
+key   = "future_possibility"
+topic = "whether artificial consciousness will ever be possible"
+pro   = "Artificial consciousness will be possible in the future."
+con   = "In principle, artificial consciousness is not possible."
+label = "Future possibility?"
+
+[[annotation.claims]]
+key   = "functionalism"
+topic = "whether functionalism about consciousness is correct"
+pro   = "Functionalism about consciousness is correct."
+con   = "Functionalism about consciousness is false."
+label = "Functionalism?"
+
+[[annotation.claims]]
+key   = "computational_functionalism"
+topic = "whether computational functionalism about consciousness is correct"
+pro   = "Computational functionalism about consciousness is correct."
+con   = "Computational functionalism about consciousness is false."
+label = "Computational functionalism?"
+
+[[annotation.claims]]
+key   = "biology"
+topic = "whether biology is necessary for consciousness"
+pro   = "Biology is necessary for consciousness."
+con   = "Biology is not necessary for consciousness."
+label = "Biology necessary?"
+
+# External classifications, in the documented schema.  artcon_annotations.py
+# writes these from the three files the LLM runs produced (which it never
+# modifies): claude_classifications.json, gemini_classifications.json, and
+# fable_results.jsonl (falling back to claude_results.jsonl).
+[[annotation.sources]]
+name  = "claude"
+label = "Opus"
+path  = "ArtCon_annotations_claude.jsonl"
+
+[[annotation.sources]]
+name  = "gemini"
+label = "Gemini"
+path  = "ArtCon_annotations_gemini.jsonl"
+
+[[annotation.sources]]
+name  = "fable"
+label = "Fable"
+path  = "ArtCon_annotations_fable.jsonl"

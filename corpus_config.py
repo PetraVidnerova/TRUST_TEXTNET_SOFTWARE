@@ -251,19 +251,19 @@ DEFAULTS: dict = {
         # Side of the box the layout is fitted into, in vis.js coordinates.
         "layout_scale": 2000.0,
     },
+    # The annotation plugin (see annotation.py).  Off unless a corpus switches
+    # it on, and a corpus that does must bring its own claim set: there is no
+    # default claim, so a bare run exercises no annotation code path at all.
     "annotation": {
-        # The stance/annotation layer is opt-in: with none of these files
-        # present the exporters simply omit the controls.
-        "sources": [
-            {"name": "claude", "label": "Opus",
-             "paths": ["claude_classifications.json"]},
-            {"name": "gemini", "label": "Gemini",
-             "paths": ["gemini_classifications.json"]},
-            # Fable results come as JSONL with a different schema; the first
-            # existing path wins.
-            {"name": "fable", "label": "Fable",
-             "paths": ["fable_results.jsonl", "claude_results.jsonl"]},
-        ],
+        "enabled": False,
+        # [[annotation.claims]]: key, topic, pro, con and an optional label.
+        "claims": [],
+        # Zero-shot NLI classifier classify_theses.py runs against the claims.
+        # Its output table is the "annotations" artifact, read back as a source.
+        "nli_model": "cross-encoder/nli-deberta-v3-large",
+        "nli_label": "NLI",
+        # [[annotation.sources]]: name, label, path (documented-schema JSONL).
+        "sources": [],
     },
 }
 
@@ -315,6 +315,8 @@ ARTIFACT_TEMPLATES: dict[str, str] = {
     "paper_pages_dir": "papers",
     "viewer_entry": "index.html",
     "resolved_config": "corpus.resolved.json",
+    # Per-year stance charts from one annotation source (export_timeline.py).
+    "timeline_html": "timeline.html",
 }
 
 # The canonical column carrying a paper's stable identifier.  It is assigned at
@@ -627,29 +629,6 @@ class CorpusConfig:
     def openalex_user_agent(self) -> str:
         return f"{self.name}Pipeline/1.0 (mailto:{self.openalex_contact})"
 
-    # -- annotation sources (opt-in) ------------------------------------------
-
-    def annotation_sources(self) -> list[dict]:
-        """Externally supplied classification files that actually exist.
-
-        Each entry is ``{"name", "label", "path"}``; sources whose files are
-        absent are simply left out, which is how the feature stays optional.
-        """
-        resolved = []
-        for entry in self.get("annotation.sources") or []:
-            paths = entry.get("paths") or ([entry["path"]] if entry.get("path") else [])
-            for candidate in paths:
-                full = self.input_path(str(candidate))
-                if os.path.exists(full):
-                    resolved.append({
-                        "name": str(entry.get("name") or Path(candidate).stem),
-                        "label": str(entry.get("label")
-                                     or str(entry.get("name", "")).title()),
-                        "path": full,
-                    })
-                    break
-        return resolved
-
     # -- provenance -----------------------------------------------------------
 
     def record_resolved(self) -> str:
@@ -751,6 +730,7 @@ def load_config(path: str | os.PathLike | None = None,
 
     _check_spaces(user, cfg, config_path)
     _check_viewer(user, cfg, config_path)
+    _check_annotation(user, cfg, config_path)
 
     return cfg
 
@@ -859,6 +839,131 @@ def _check_viewer(user: dict, cfg: CorpusConfig, where) -> None:
             check_number(step, f"{where}: [viewer].{key}")
 
 
+# Annotation vocabulary.  One set of stances everywhere — sources, the NLI
+# table, the viewer and the pages — so no consumer translates between dialects.
+STANCES = ("supports", "opposes", "neutral")
+# The one annotation source format the framework reads: JSONL, one record per
+# paper and claim (documented in annotation.py).
+ANNOTATION_FORMATS = ("jsonl",)
+# The NLI table is exposed as a source under this name; a configured source may
+# not take it.
+NLI_SOURCE_NAME = "nli"
+_ANNOTATION_KEYS = ("enabled", "claims", "nli_model", "nli_label", "sources")
+_CLAIM_KEYS = ("key", "topic", "pro", "con", "label")
+_CLAIM_REQUIRED = ("key", "topic", "pro", "con")
+_SOURCE_KEYS = ("name", "label", "path", "format")
+_KEY_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+
+
+def _source_format(entry: dict) -> str | None:
+    """The declared format, or the one the path's extension implies."""
+    declared = entry.get("format")
+    if declared is not None:
+        return str(declared).lower()
+    suffix = Path(str(entry.get("path") or "")).suffix.lower().lstrip(".")
+    return suffix or None
+
+
+def _check_annotation(user: dict, cfg: CorpusConfig, where) -> None:
+    """Refuse an ``[annotation]`` section that is switched on but cannot work.
+
+    Off (the default) only ``enabled`` itself is checked: a disabled plugin is
+    not read any further, here or anywhere else.  On, the claim set and every
+    source are validated now, so a broken one is refused at load rather than
+    discovered by an export that has already spent minutes building pools:
+
+    * ``enabled`` must be a boolean — ``"false"`` is a non-empty string;
+    * there must be at least one claim, each a table with a non-empty ``key``,
+      ``topic``, ``pro`` and ``con``, and no two claims may share a key;
+    * every source must be a table with a ``name`` and a ``path``, names must be
+      unique and may not be the NLI table's, and its format — declared, or
+      implied by the path's extension — must be one the framework reads.
+    """
+    declared = user.get("annotation")
+    if declared is not None:
+        if not isinstance(declared, dict):
+            raise ConfigError(f"{where}: [annotation] must be a table, not {declared!r}")
+        unknown = sorted(set(declared) - set(_ANNOTATION_KEYS))
+        if unknown:
+            print(f"  warning: {where}: ignoring unknown key(s) in [annotation]: "
+                  f"{', '.join(unknown)}", file=sys.stderr)
+
+    enabled = cfg.get("annotation.enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError(
+            f"{where}: [annotation].enabled must be true or false, not {enabled!r}")
+    if not enabled:
+        return
+
+    claims = cfg.get("annotation.claims", [])
+    if not isinstance(claims, list) or not claims:
+        raise ConfigError(
+            f"{where}: [annotation] is enabled but declares no claims — add one "
+            "[[annotation.claims]] table (key, topic, pro, con) per claim, or set "
+            "[annotation].enabled = false")
+    seen: set[str] = set()
+    for n, claim in enumerate(claims, 1):
+        here = f"{where}: [[annotation.claims]] #{n}"
+        if not isinstance(claim, dict):
+            raise ConfigError(f"{here} must be a table, not {claim!r}")
+        for field in _CLAIM_REQUIRED:
+            value = claim.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise ConfigError(f"{here} needs a non-empty string '{field}'")
+        if claim.get("label") is not None and not isinstance(claim["label"], str):
+            raise ConfigError(f"{here}: 'label' must be a string")
+        key = claim["key"]
+        if not _KEY_PATTERN.fullmatch(key):
+            raise ConfigError(
+                f"{here}: key {key!r} must be letters, digits, '_', '.' or '-' "
+                "(it names the <key>__stance column)")
+        if key in seen:
+            raise ConfigError(f"{where}: [annotation] declares claim key {key!r} twice")
+        seen.add(key)
+        extra = sorted(set(claim) - set(_CLAIM_KEYS))
+        if extra:
+            print(f"  warning: {here}: ignoring unknown key(s): {', '.join(extra)}",
+                  file=sys.stderr)
+
+    for field in ("nli_model", "nli_label"):
+        value = cfg.get(f"annotation.{field}")
+        if not isinstance(value, str) or not value.strip():
+            raise ConfigError(f"{where}: [annotation].{field} must be a non-empty string")
+
+    sources = cfg.get("annotation.sources", [])
+    if not isinstance(sources, list):
+        raise ConfigError(f"{where}: [annotation].sources must be a list of tables, "
+                          f"not {sources!r}")
+    names: set[str] = set()
+    for n, entry in enumerate(sources, 1):
+        here = f"{where}: [[annotation.sources]] #{n}"
+        if not isinstance(entry, dict):
+            raise ConfigError(f"{here} must be a table, not {entry!r}")
+        for field in ("name", "path"):
+            value = entry.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise ConfigError(f"{here} needs a non-empty string '{field}'")
+        name = entry["name"]
+        if name == NLI_SOURCE_NAME:
+            raise ConfigError(
+                f"{here}: the name {name!r} is reserved for the NLI table "
+                f"({cfg.artifact('annotations')})")
+        if name in names:
+            raise ConfigError(f"{where}: [annotation] declares source {name!r} twice")
+        names.add(name)
+        fmt = _source_format(entry)
+        if fmt not in ANNOTATION_FORMATS:
+            raise ConfigError(
+                f"{here} ({name}): unknown source format {fmt!r} — annotation "
+                "sources are JSONL, one {\"paper_id\", \"claim\", \"stance\"} "
+                "record per line (see annotation.py); convert other shapes "
+                "with a corpus-local adapter")
+        extra = sorted(set(entry) - set(_SOURCE_KEYS))
+        if extra:
+            print(f"  warning: {here}: ignoring unknown key(s): {', '.join(extra)}",
+                  file=sys.stderr)
+
+
 _CACHE: dict[tuple, CorpusConfig] = {}
 
 
@@ -912,5 +1017,12 @@ if __name__ == "__main__":                                       # pragma: no co
     print("artifacts:")
     for artifact_key in ARTIFACT_TEMPLATES:
         print(f"  {artifact_key:24s} {cfg.artifact(artifact_key)}")
+    if cfg.get("annotation.enabled", False):
+        keys = [c["key"] for c in cfg.get("annotation.claims", [])]
+        names = [s["name"] for s in cfg.get("annotation.sources", [])]
+        print(f"annotation:    on — claims {', '.join(keys)}; sources "
+              f"{', '.join([NLI_SOURCE_NAME, *names])}")
+    else:
+        print("annotation:    off ([annotation].enabled = false)")
     contact = cfg.get("openalex.contact")
     print(f"openalex contact: {contact or '(not configured — network stages refuse)'}")

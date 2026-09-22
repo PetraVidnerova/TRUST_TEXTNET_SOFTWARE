@@ -801,3 +801,88 @@ def test_ten_thousand_papers_export_to_a_file_a_browser_can_open(tmp_path):
 
 if __name__ == "__main__":                                       # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# ── the annotation plugin's overlay and panel section, run for real ──────────
+
+ANNOTATED = BASE_CONFIG.replace("[annotation]\nsources = []\n", """[annotation]
+enabled = true
+
+[[annotation.claims]]
+key = "alpha"
+topic = "whether alpha holds"
+pro = "Alpha holds."
+con = "Alpha fails."
+
+[[annotation.claims]]
+key = "beta"
+topic = "whether beta holds"
+pro = "Beta holds."
+con = "Beta fails."
+
+[[annotation.sources]]
+name = "reader"
+label = "Reader"
+path = "reader.jsonl"
+""")
+
+ANNOTATION_HARNESS = HARNESS[:HARNESS.index("// The page draws its own first view")] + r"""
+vm.runInThisContext(scriptText);
+const pick = (id, value) => {
+  const el = els[id];
+  if (!el.listeners.change) throw new Error("nothing listens to " + id);
+  el.value = value;
+  el.listeners.change.forEach(fn => fn.call(el));
+};
+pick("clf-source-select", process.argv[6]);
+pick("clf-claim-select", process.argv[7]);
+const colours = Object.fromEntries(
+  [...nodeById].map(([id, n]) => [String(id), {color: n.color, size: n.size}]));
+vm.runInThisContext("showPaperPanel(" + process.argv[8] + ")");
+console.log(JSON.stringify({colours,
+  legend: els["clf-legend"].style.display,
+  panel: els["paper-panel-clf-body"].innerHTML}));
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_annotation_overlay_colours_nodes_and_fills_the_panel(tmp_path):
+    n = 12
+    build_corpus(tmp_path, n)
+    (tmp_path / "corpus.toml").write_text(ANNOTATED, encoding="utf-8")
+    stances = ("supports", "opposes", "neutral")
+    # Paper 11 has no record for "alpha": it must read as neutral.
+    records = [{"paper_id": f"P{i:05d}", "claim": "alpha", "stance": stances[i % 3],
+                "reason": f"why {i}"} for i in range(n - 1)]
+    records += [{"paper_id": f"P{i:05d}", "claim": "beta",
+                 "stance": stances[(i + 1) % 3]} for i in range(n)]
+    (tmp_path / "reader.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    export(tmp_path)
+    page = Page(tmp_path / "graph.html")
+    colour = {s: v for s, v in (("supports", "#44dd88"), ("opposes", "#ff4455"),
+                                ("neutral", "#333348"))}
+
+    (tmp_path / "harness.js").write_text(ANNOTATION_HARNESS, encoding="utf-8")
+    (tmp_path / "injected.js").write_text(_injected_script(page.html), encoding="utf-8")
+    (tmp_path / "nodes.json").write_text(json.dumps(page.nodes), encoding="utf-8")
+    result = subprocess.run(
+        [NODE, str(tmp_path / "harness.js"), str(tmp_path / "injected.js"), "0", "",
+         str(tmp_path / "nodes.json"), "reader", "alpha", "0"],
+        capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    out = json.loads(result.stdout)
+
+    assert out["legend"] == "block"
+    for i in range(n):
+        expected = stances[i % 3] if i < n - 1 else "neutral"
+        got = out["colours"][str(i)]
+        assert got["color"]["background"] == colour[expected], i
+        assert got["size"] == (8 if expected == "neutral" else 16), i
+
+    # Paper 0's panel: one row per claim, its stance and its reason.
+    panel = out["panel"]
+    assert "Alpha holds. / Alpha fails." in panel
+    assert "Beta holds. / Beta fails." in panel
+    assert ">supports</span>" in panel and ">opposes</span>" in panel
+    assert "why 0" in panel

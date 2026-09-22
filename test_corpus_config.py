@@ -297,35 +297,26 @@ def test_absent_optional_input_resolves_but_does_not_exist(workdir):
     assert not os.path.exists(theses)
 
 
-def test_annotation_sources_are_empty_when_no_files_exist(workdir):
+def test_annotation_is_off_by_default_even_with_legacy_files_present(workdir):
+    """ARTCON's LLM files lying in the working directory do not switch the
+    plugin on: annotation is opt-in, and a bare run names no source at all."""
+    for name in ("claude_classifications.json", "gemini_classifications.json",
+                 "claude_results.jsonl"):
+        (workdir / name).write_text("[]", encoding="utf-8")
     cfg = load_config(argv=[])
-    assert cfg.annotation_sources() == []
-
-
-def test_annotation_sources_report_only_files_that_exist(workdir):
-    (workdir / "gemini_classifications.json").write_text("[]", encoding="utf-8")
-    cfg = load_config(argv=[])
-    sources = cfg.annotation_sources()
-    assert [s["name"] for s in sources] == ["gemini"]
-    assert sources[0]["label"] == "Gemini"
-
-
-def test_annotation_source_picks_the_first_existing_of_its_paths(workdir):
-    # Fable declares two candidate filenames; the first present one wins.
-    (workdir / "claude_results.jsonl").write_text("", encoding="utf-8")
-    cfg = load_config(argv=[])
-    fable = [s for s in cfg.annotation_sources() if s["name"] == "fable"]
-    assert len(fable) == 1
-    assert fable[0]["path"] == "claude_results.jsonl"
+    assert cfg.get("annotation.enabled") is False
+    assert cfg.get("annotation.sources") == []
+    assert cfg.get("annotation.claims") == []
 
 
 def test_annotation_can_be_disabled_entirely(workdir):
     write_config(workdir, MINIMAL_CONFIG + """
         [annotation]
+        enabled = false
         sources = []
         """)
     cfg = load_config(argv=[])
-    assert cfg.annotation_sources() == []
+    assert cfg.get("annotation.enabled") is False
 
 
 # ── Contact not configured ───────────────────────────────────────────────────

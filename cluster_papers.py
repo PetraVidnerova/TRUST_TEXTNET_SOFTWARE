@@ -5,7 +5,10 @@ Feature sources:
   embeddings  — semantic (SPECTER2) embeddings, UMAP → HDBSCAN
   tfidf       — lexical (TF-IDF) embeddings,    UMAP → HDBSCAN
   keywords    — TF-IDF on extracted keyphrases, UMAP → HDBSCAN
-  stance      — thesis stance vectors (no UMAP needed), HDBSCAN directly
+  stance      — stance vectors over the configured claims (no UMAP needed),
+                HDBSCAN directly.  Only with the annotation plugin on
+                ([annotation].enabled) and its NLI table built
+                (classify_theses.py); `all` skips it otherwise and says why
   louvain_*   — Louvain community detection on the corresponding similarity
                 graph (no noise label — all papers assigned to a community)
 
@@ -46,6 +49,7 @@ import umap
 import hdbscan
 from collections import Counter
 
+import annotation
 import corpus_config
 import graph_construction
 import paper_identity
@@ -63,7 +67,6 @@ EMB_THRESHOLD   = float(CFG.get("spaces.semantic.threshold", 0.94))
 EMB_FT_THRESHOLD = float(CFG.get("spaces.finetuned.threshold", 0.94))
 TFIDF_THRESHOLD = float(CFG.get("spaces.lexical.threshold", 0.10))
 KEYWORDS_FILE   = CFG.artifact("keywords")
-THESES_FILE     = CFG.artifact("annotations")
 OUTPUT_FILE     = CFG.artifact("clusters")
 
 UMAP_N_COMPONENTS = int(CFG.get("clustering.umap_n_components", 15))
@@ -81,11 +84,8 @@ HDBSCAN_STANCE_MIN_CLUSTER_SIZE = int(
 LOUVAIN_MIN_SHARED_KW = int(CFG.get("clustering.louvain_min_shared_keywords", 2))
 LOUVAIN_SEED          = int(CFG.get("clustering.louvain_seed", 42))
 
-THESIS_KEYS = [
-    "current_possibility", "future_possibility", "functionalism",
-    "computational_functionalism", "biology",
-]
 STANCE_ENC = {"supports": 1, "opposes": -1, "neutral": 0}
+STANCE_COLUMN = "cluster_stance"
 
 # Identifiers are opaque strings. Read them as such: pandas would turn a purely
 # numeric one into an int ("0012345" → 12345) or, with any blank in the column,
@@ -160,15 +160,27 @@ def load_keyword_tfidf():
     return mat, NN_KEYWORDS, df  # n_neighbors tuned for keyword space
 
 
-def load_stance():
-    print("Building stance matrix from thesis classifications…")
-    df = read_id_table(THESES_FILE)
+def load_stance(paper_ids):
+    """Stance vectors over the configured claims, from the NLI source.
+
+    Joined on paper_id, row by row of the cluster table; a paper the NLI table
+    has not classified on a claim counts as neutral there.  Returns None, having
+    said why, when the NLI table is not there to read.
+    """
+    print("Building stance matrix from the NLI annotation source…")
+    claims = [c["key"] for c in annotation.claims(CFG)]
+    loaded = annotation.load_sources(CFG, paper_ids, only=[annotation.NLI_SOURCE])
+    if not loaded:
+        return None
+    data = loaded[0].data
     mat = np.array([
-        [STANCE_ENC.get(str(df.iloc[i][k + "__stance"]), 0) for k in THESIS_KEYS]
-        for i in range(len(df))
+        [STANCE_ENC.get(data.get(pid, {}).get(k, ("neutral", ""))[0], 0)
+         for k in claims]
+        for pid in paper_ids
     ], dtype=np.float32)
-    print(f"  {mat.shape[0]} papers × {mat.shape[1]} stance features")
-    return mat, df   # no n_neighbors — will cluster directly without UMAP
+    print(f"  {mat.shape[0]} papers × {mat.shape[1]} stance features "
+          f"({len(data)} classified)")
+    return mat
 
 
 def run_clustering(matrix, n_neighbors, name, order):
@@ -302,7 +314,7 @@ def run_louvain_keywords(order):
 
 
 def run_stance_clustering(matrix, order):
-    """Direct HDBSCAN on 5-dim stance vectors (no UMAP needed)."""
+    """Direct HDBSCAN on the claim-stance vectors (no UMAP needed)."""
     labels = _hdbscan(order.apply(matrix), "stance",
                       min_cluster_size=HDBSCAN_STANCE_MIN_CLUSTER_SIZE)
     return order.restore(labels)
@@ -337,6 +349,18 @@ def main():
                                  "tfidf", "louvain_tfidf", "all"],
                         default="all")
     args = parser.parse_args()
+
+    # Stance clustering belongs to the annotation plugin.  Asked for by name
+    # with the plugin off it is refused; under `all` it is skipped, said so.
+    annotation_on = annotation.enabled(CFG)
+    if args.method == "stance" and not annotation_on:
+        corpus_config.fail(
+            "--method stance needs the annotation plugin: set "
+            "[annotation].enabled = true and declare [[annotation.claims]] in "
+            "the corpus configuration, then run classify_theses.py")
+    if args.method == "all" and not annotation_on:
+        print("  stance clustering skipped: annotation is off "
+              "([annotation].enabled = false)")
 
     # Start from existing clusters file if present so previous results are preserved
     import os
@@ -375,7 +399,7 @@ def main():
 
     do_emb          = args.method in ("embeddings",           "all")
     do_kw           = args.method in ("keywords",             "all")
-    do_stance       = args.method in ("stance",               "all")
+    do_stance       = annotation_on and args.method in ("stance", "all")
     do_louv_emb     = args.method in ("louvain_embeddings",   "all")
     do_louv_kw      = args.method in ("louvain_keywords",     "all")
     do_emb_ft       = args.method in ("embeddings_ft",        "all")
@@ -399,11 +423,23 @@ def main():
             index["cluster_keywords"] = -1
 
         if do_stance:
-            mat, donor = load_stance()
-            check_donor(donor, THESES_FILE, order)
-            index["cluster_stance"] = run_stance_clustering(mat, order)
-        elif "cluster_stance" not in index.columns:
-            index["cluster_stance"] = -1
+            ids = [str(v or "").strip() for v in index[paper_identity.ID_COLUMN]] \
+                if paper_identity.ID_COLUMN in index.columns else []
+            mat = load_stance(ids) if ids and all(ids) else None
+            if mat is not None:
+                index[STANCE_COLUMN] = run_stance_clustering(mat, order)
+            elif args.method == "stance":
+                corpus_config.fail(
+                    f"no stance data to cluster — {annotation.nli_table_path(CFG)} "
+                    "is missing or joins no paper; run classify_theses.py")
+            else:
+                print("  stance clustering skipped: no NLI stance table to "
+                      "cluster (run classify_theses.py)")
+        elif not annotation_on and STANCE_COLUMN in index.columns:
+            # A column left by an earlier run with annotation on: with the
+            # plugin off nothing may carry it forward.
+            index = index.drop(columns=[STANCE_COLUMN])
+            print(f"  dropped the stale {STANCE_COLUMN} column: annotation is off")
 
         if do_louv_emb:
             index["cluster_louvain_embeddings"] = run_louvain_embeddings(order)

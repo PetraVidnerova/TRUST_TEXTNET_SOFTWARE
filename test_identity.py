@@ -143,22 +143,38 @@ CONNECTED_CONFIG = CONFIG.replace(
     min_df = 1""")
 
 
-# One classification per paper, keyed by identifier — the schema the
-# Claude/Gemini exports use.  The label a paper gets is a function of its
-# identifier alone, so shuffling the export cannot change who was told what.
+# One stance per paper, keyed by identifier, in the documented annotation
+# schema.  The stance a paper gets is a function of its identifier alone, so
+# shuffling the export cannot change who was told what.
+CLAIM = "c1"
+ANNOTATION_CONFIG = f"""
+    [annotation]
+    enabled = true
+
+    [[annotation.claims]]
+    key   = "{CLAIM}"
+    topic = "whether the method generalises"
+    pro   = "The method generalises."
+    con   = "The method does not generalise."
+
+    [[annotation.sources]]
+    name  = "claude"
+    label = "Reviewer"
+    path  = "stances.jsonl"
+    """
+
+
 def classification_for(key: str) -> str:
-    return ["positive", "negative", "neutral"][sum(map(ord, key)) % 3]
+    return ["supports", "opposes", "neutral"][sum(map(ord, key)) % 3]
 
 
-def classifications(keys, unknown=()):
-    return [{
-        "paper_key": key,
-        "thesis_id": 1,
-        "classification": classification_for(key),
+def classifications(keys, unknown=()) -> str:
+    return "".join(json.dumps({
+        "paper_id": key,
+        "claim": CLAIM,
+        "stance": classification_for(key),
         "reason": f"because of {key}",
-        "thesis_positive": "AI can be conscious",
-        "thesis_negative": "AI cannot be conscious",
-    } for key in [*keys, *unknown]]
+    }) + "\n" for key in [*keys, *unknown])
 
 
 # ── Fixtures and helpers ─────────────────────────────────────────────────────
@@ -181,11 +197,11 @@ def make_corpus(root: Path, rows=None, *, config=CONFIG,
     root.mkdir(parents=True, exist_ok=True)
     rows = SOURCE_ROWS if rows is None else rows
     write_csv(root / "export.csv", rows, fieldnames=list(SOURCE_ROWS[0]))
-    (root / "corpus.toml").write_text(textwrap.dedent(config), encoding="utf-8")
     if annotations:
-        (root / "claude_classifications.json").write_text(
-            json.dumps(classifications([r["Key"] for r in rows], unknown)),
-            encoding="utf-8")
+        config = textwrap.dedent(config) + textwrap.dedent(ANNOTATION_CONFIG)
+        (root / "stances.jsonl").write_text(
+            classifications([r["Key"] for r in rows], unknown), encoding="utf-8")
+    (root / "corpus.toml").write_text(textwrap.dedent(config), encoding="utf-8")
     return root
 
 
@@ -495,6 +511,17 @@ def test_shuffled_reingest_preserves_paper_to_annotation(ordered, reordered):
             assert f"because of {key}" in page
 
 
+@pytest.mark.parametrize("fixture", ["ordered", "reordered"])
+def test_each_page_carries_its_own_abstract(fixture, request):
+    """The abstract is joined onto the page by paper_id, not by row."""
+    root = request.getfixturevalue(fixture)
+    for row in SOURCE_ROWS:
+        page = page_for(root, row["Key"])
+        assert f"<p>{row['Abstract Note']}</p>" in page, row["Key"]
+        others = [r["Abstract Note"] for r in SOURCE_ROWS if r is not row]
+        assert not any(f"<p>{text}</p>" in page for text in others)
+
+
 def test_paper_page_url_survives_the_reingest(ordered, reordered):
     names = {p.name for p in (derived(ordered, "papers")).iterdir()}
     assert names == {p.name for p in (derived(reordered, "papers")).iterdir()}
@@ -549,7 +576,7 @@ def test_graph_annotations_land_on_the_right_paper(fixture, request):
 
     assert len(clf) == len(index), "some paper has no classification"
     for node, row in enumerate(index):
-        assert clf[str(node)]["1"]["claude"] == classification_for(row[ID]), (
+        assert clf[str(node)][CLAIM]["claude"] == classification_for(row[ID]), (
             f"node {node} ({row[ID]}) carries another paper's classification")
 
 
@@ -703,7 +730,8 @@ def test_unknown_annotation_id_is_counted_and_the_export_completes(tmp_path):
     root = build_pipeline(tmp_path / "unknown", unknown=("GHOST1", "GHOST2"))
     result = run("export_paper_pages.py", cwd=root)
 
-    assert "2 classification(s) name an identifier absent" in result.stdout
+    assert "2 annotation record(s) name a paper or claim absent" in result.stdout
+    assert "claude: 2 record(s) skipped" in result.stdout
     assert "GHOST1" in result.stdout
     # the corpus itself is unaffected
     assert {p.name for p in derived(root, "papers").iterdir()} == {
@@ -991,10 +1019,10 @@ def test_unmatched_annotations_counts_records_and_identifiers():
     lines = []
     unmatched.report(lines.append)
     assert len(lines) == 2
-    assert "claude: 3 classification(s) skipped" in lines[0]
+    assert "claude: 3 record(s) skipped" in lines[0]
     assert "2 identifier(s) not in this corpus" in lines[0]
     assert "G1, G2" in lines[0]
-    assert "gemini: 1 classification(s) skipped" in lines[1]
+    assert "gemini: 1 record(s) skipped" in lines[1]
 
 
 def test_unmatched_annotations_caps_the_identifier_listing():

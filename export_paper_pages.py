@@ -7,9 +7,12 @@ for filesystem safety and derived only from the identifier, never from row
 order.  Any page in the directory that this run did not write is removed,
 which is what retires the positional `{row}.html` pages of earlier runs.
 
-External classifications are joined by identifier too; records naming a paper
-this corpus does not contain are counted and reported rather than dropped in
-silence.
+Annotation is a plugin (annotation.py), off by default.  Off, the pages carry
+no annotation section, style or script and no annotation file is opened.  On,
+each page lists the paper's stance on every configured claim from every loaded
+source — the NLI table and each configured JSONL file — joined by identifier;
+records naming a paper or claim this corpus does not contain are counted and
+reported rather than dropped in silence.
 
 Inputs, the output directory and the link back to the viewer all come from the
 corpus configuration (see corpus_config.py).
@@ -25,6 +28,7 @@ import os
 import re
 import pandas as pd
 
+import annotation
 import corpus_config
 import paper_identity
 
@@ -32,7 +36,6 @@ CFG = corpus_config.load_or_exit()
 
 CLUSTERS_FILE        = CFG.artifact("clusters")
 CANONICAL_FILE       = CFG.artifact("canonical")
-THESES_FILE          = CFG.artifact("annotations")
 TOPIC_LABELS_FILE    = CFG.artifact("topic_labels")
 TOPIC_LABELS_FT_FILE = CFG.artifact("topic_labels_ft")
 OUTPUT_DIR           = CFG.artifact("paper_pages_dir")
@@ -42,19 +45,15 @@ OUTPUT_DIR           = CFG.artifact("paper_pages_dir")
 NOT_A_PAGE = {os.path.basename(CFG.artifact("graph_html")),
               os.path.basename(CFG.artifact("viewer_entry"))}
 
-# Display names for the classification sources, and the link back to the
-# viewer — the same configuration keys export_html.py resolves, so the two
-# exports cannot disagree about where the pages live or where "back" goes.
-CLF_SOURCE_LABELS = {src["name"]: src["label"] for src in CFG.annotation_sources()}
+# The link back to the viewer — the same configuration keys export_html.py
+# resolves, so the two exports cannot disagree about where the pages live or
+# where "back" goes.
 BACK_LINK = os.path.relpath(CFG.artifact("viewer_entry"),
                             os.path.abspath(OUTPUT_DIR)).replace(os.sep, "/")
-
-CLF_THESIS_IDS = ["1", "2", "3", "4", "5"]
 
 CLUSTER_COLS = [
     ("cluster_embeddings",           "Embeddings (HDBSCAN)"),
     ("cluster_keywords",             "Keywords (HDBSCAN)"),
-    ("cluster_stance",               "Stance (HDBSCAN)"),
     ("cluster_louvain_embeddings",   "Louvain / embeddings"),
     ("cluster_louvain_keywords",     "Louvain / keywords"),
     ("cluster_topic",                "BERTopic"),
@@ -63,18 +62,14 @@ CLUSTER_COLS = [
     ("cluster_topic_ft",             "BERTopic (fine-tuned)"),
 ]
 
-THESIS_KEYS = [
-    ("current_possibility",         "AI is currently conscious"),
-    ("future_possibility",          "AI could be conscious in future"),
-    ("functionalism",               "Functionalism"),
-    ("computational_functionalism", "Computational functionalism"),
-    ("biology",                     "Biology required for consciousness"),
-]
+# The stance clustering column belongs to the annotation plugin; it is shown
+# only when the plugin is on.
+STANCE_CLUSTER_COL = ("cluster_stance", "Stance (HDBSCAN)")
 
 STANCE_STYLE = {
-    "supports": ("background:#44dd88;border-color:#22bb66", "supports"),
-    "opposes":  ("background:#ff4455;border-color:#cc2233", "opposes"),
-    "neutral":  ("background:#333348;border-color:#444460", "neutral"),
+    "supports": "background:#44dd88;border-color:#22bb66",
+    "opposes":  "background:#ff4455;border-color:#cc2233",
+    "neutral":  "background:#333348;border-color:#444460",
 }
 
 PAGE_CSS = """
@@ -121,12 +116,16 @@ PAGE_CSS = """
       display: inline-block; padding: 2px 11px; border-radius: 12px;
       font-size: 0.77rem; font-weight: 500; color: #fff;
     }
+    .noise { background: #333345 !important; color: #8888aa !important; }
+"""
+
+# The annotation plugin's share of a page — added only when it is on.
+ANN_CSS = """
     .stance-badge {
       display: inline-block; padding: 2px 11px; border-radius: 12px;
       font-size: 0.77rem; font-weight: 500; color: #fff;
       border: 1px solid transparent;
     }
-    .noise { background: #333345 !important; color: #8888aa !important; }
     .clf-table td:first-child { color: #6060a0; width: 46%; }
     .clf-table td:not(:first-child) { text-align: center; }
     .clf-table td[title] { cursor: help; }
@@ -161,7 +160,7 @@ PAGE_CSS = """
     .clf-hint button:hover { border-color: #4a4c80; color: #a0a0e0; }
 """
 
-PAGE_JS = """
+ANN_JS = """
     function toggleReason(id) {
       const row = document.getElementById(id);
       if (row) row.hidden = !row.hidden;
@@ -205,105 +204,68 @@ def cluster_to_color(cid: int) -> str:
     return f"#{int(r*255):02x}{int(g*255):02x}{int(b*255):02x}"
 
 
-CLF_BADGE_STYLE = {
-    "positive": "background:#44dd88;border-color:#22bb66",
-    "negative": "background:#ff4455;border-color:#cc2233",
-    "neutral":  "background:#333348;border-color:#444460",
-}
+def annotation_section(ann: dict, ann_row: dict) -> str:
+    """The paper's stances: one row per claim, one column per source.
 
-
-def iter_clf_records(path: str):
-    """Yield (paper_key, thesis_id, classification, reason, pos_label, neg_label).
-    Two formats are supported:
-      * JSON array (Claude/Gemini): one record per paper × thesis, with
-        paper_key / thesis_id / classification / reason / thesis_positive / thesis_negative
-      * JSONL (Fable): one line per paper, {"id": key, "theses": {tid: {"output", "justification"}}};
-        thesis labels are not in the file, so they come from theses.py.
+    A badge with a reason toggles a full-width row holding it.
     """
-    if path.endswith(".jsonl"):
-        try:
-            from theses import THESIS_PAIRS
-        except ImportError:
-            THESIS_PAIRS = []
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                rec = json.loads(line)
-                key = rec.get("id") or rec.get("paper_key")
-                for tid, val in (rec.get("theses") or {}).items():
-                    clf = val.get("output") if isinstance(val, dict) else val
-                    if not clf:
-                        continue
-                    reason = val.get("justification", "") if isinstance(val, dict) else ""
-                    pair = (THESIS_PAIRS[int(tid) - 1]
-                            if 0 < int(tid) <= len(THESIS_PAIRS) else None)
-                    yield (key, str(tid), clf, reason,
-                           pair["pro"] if pair else "", pair["con"] if pair else "")
-        return
-
-    with open(path, encoding="utf-8") as f:
-        raw = json.load(f)
-    for r in raw:
-        yield (r["paper_key"], str(r["thesis_id"]), r["classification"],
-               r.get("reason", ""), r["thesis_positive"], r["thesis_negative"])
-
-
-def load_clf_data(paper_ids):
-    """Return (clf_by_id, thesis_labels, sources) from LLM classification files.
-    clf_by_id:     {paper_id: {thesis_id_str: {source: (classification, reason)}}}
-    thesis_labels: {thesis_id_str: {"pos": ..., "neg": ...}}
-    sources:       list of available source names
-
-    The join is on the paper's identifier, which is what these files carry as
-    `paper_key` / `id`. Records naming an identifier this corpus does not hold
-    are counted and reported; they cannot silently land on another paper.
-    """
-    available = {src["name"]: src["path"] for src in CFG.annotation_sources()}
-    if not available:
-        return {}, {}, []
-
-    known = {pid for pid in paper_ids if pid}
-    if not known:
-        print("  No paper identifiers available — LLM classifications omitted.")
-        return {}, {}, []
-
-    unmatched = paper_identity.UnmatchedAnnotations()
-    clf_by_id = {}
-    thesis_labels = {}
-    for source, path in available.items():
-        for key, tid, clf, reason, pos, neg in iter_clf_records(path):
-            paper_id = str(key or "").strip()
-            if paper_id not in known:
-                unmatched.record(source, paper_id)
-                continue
-            clf_by_id.setdefault(paper_id, {}).setdefault(tid, {})[source] = (clf, reason)
-            if tid not in thesis_labels and pos:
-                thesis_labels[tid] = {"pos": pos, "neg": neg}
-
-    if unmatched.total:
-        print(f"  {unmatched.total} classification(s) name an identifier absent "
-              "from this corpus — skipped:")
-        unmatched.report()
-    return clf_by_id, thesis_labels, list(available.keys())
+    labels = ann["labels"]
+    n_cols = 1 + len(ann["sources"])
+    rows = []
+    for ci, claim in enumerate(ann["claims"]):
+        per_src = ann_row.get(claim["key"], {})
+        cells = ""
+        reason_rows = ""
+        for si, src in enumerate(ann["sources"]):
+            stance, reason = per_src.get(src, ("—", ""))
+            style = STANCE_STYLE.get(stance, "background:#222233")
+            if reason:
+                rid = f"reason-{ci}-{si}"
+                cells += (f'<td><span class="stance-badge clf-badge-click" '
+                          f'style="{style};color:#fff" '
+                          f'onclick="toggleReason(\'{rid}\')" '
+                          f'title="Click to show the justification">{stance}</span></td>')
+                reason_rows += (
+                    f'<tr id="{rid}" class="clf-reason" hidden>'
+                    f'<td colspan="{n_cols}">'
+                    f'<span class="clf-reason-src">'
+                    f'{esc(labels[src])} · {esc(claim["label"])} → {stance}</span>'
+                    f'{esc(reason)}</td></tr>')
+            else:
+                cells += (f'<td><span class="stance-badge" style="{style};color:#fff">'
+                          f'{stance}</span></td>')
+        rows.append(
+            f'<tr title="{esc(claim["pro"])} / {esc(claim["con"])}">'
+            f'<td>{esc(claim["label"])}</td>{cells}</tr>' + reason_rows)
+    head = "".join(f"<th>{esc(labels[s])}</th>" for s in ann["sources"])
+    return f"""<section>
+      <h2>Classifications</h2>
+      <div class="clf-hint">
+        <span>Click a badge to read the source's justification.</span>
+        <button data-open="0" onclick="toggleAllReasons(this)">show all</button>
+      </div>
+      <table class="clf-table">
+        <thead><tr><th>Claim</th>{head}</tr></thead>
+        <tbody>{"".join(rows)}</tbody>
+      </table>
+    </section>"""
 
 
-def build_page(i: int, row, thesis_row, n_total: int, cluster_labels: dict,
-               clf_row: dict, thesis_labels: dict, clf_sources: list,
-               paper_id: str = "", prev_page: str = "", next_page: str = "") -> str:
+def build_page(i: int, row, n_total: int, cluster_labels: dict,
+               cluster_cols: list, ann: dict | None = None,
+               ann_row: dict | None = None, paper_id: str = "",
+               prev_page: str = "", next_page: str = "") -> str:
+    """One paper's page.  ``ann`` is None with annotation off (or nothing
+    loaded), and the page then carries no annotation markup, style or script."""
     title    = str(row.get("title", "")   or "").strip() or f"Paper {i}"
     authors  = str(row.get("authors", "") or "").strip()
     year     = str(row.get("year", "")    or "").strip()
     doi      = str(row.get("doi", "")     or "").strip()
-    # Abstract: prefer the canonical corpus CSV, fall back to the theses row
     abstract = str(row.get("abstract", "") or "").strip()
-    if not abstract:
-        abstract = str((thesis_row or {}).get("abstract", "") or "").strip()
 
     # ── cluster table ──
     c_rows = []
-    for col, label in CLUSTER_COLS:
+    for col, label in cluster_cols:
         if col not in row.index:
             continue
         raw = row[col]
@@ -327,61 +289,9 @@ def build_page(i: int, row, thesis_row, n_total: int, cluster_labels: dict,
         )
     clusters_html = "\n".join(c_rows) if c_rows else '<tr><td colspan="2">No cluster data</td></tr>'
 
-    # ── LLM classification table (one column per source) ──
-    clf_rows = []
-    n_cols = 1 + len(clf_sources)
-    for tid in sorted(thesis_labels.keys(), key=int):
-        labels  = thesis_labels[tid]
-        per_src = clf_row.get(tid, {})
-        cells   = ""
-        reason_rows = ""
-        for src in clf_sources:
-            clf, reason = per_src.get(src, ("—", ""))
-            style = CLF_BADGE_STYLE.get(clf, "background:#222233")
-            if reason:
-                # Badge toggles a full-width row with the model's justification.
-                rid = f"reason-{tid}-{src}"
-                cells += (f'<td><span class="stance-badge clf-badge-click" '
-                          f'style="{style};color:#fff" '
-                          f'onclick="toggleReason(\'{rid}\')" '
-                          f'title="Click to show the justification">{clf}</span></td>')
-                reason_rows += (
-                    f'<tr id="{rid}" class="clf-reason" hidden>'
-                    f'<td colspan="{n_cols}">'
-                    f'<span class="clf-reason-src">'
-                    f'{CLF_SOURCE_LABELS.get(src, src.title())} · T{tid} → {clf}</span>'
-                    f'{esc(reason)}</td></tr>')
-            else:
-                cells += (f'<td><span class="stance-badge" style="{style};color:#fff">'
-                          f'{clf}</span></td>')
-        pos_esc = esc(labels["pos"])
-        neg_esc = esc(labels["neg"])
-        clf_rows.append(
-            f'<tr title="{pos_esc} / {neg_esc}"><td>T{tid}: {pos_esc}</td>{cells}</tr>'
-            + reason_rows
-        )
-    clf_html = "\n".join(clf_rows) if clf_rows else ""
-    clf_head = "".join(f"<th>{CLF_SOURCE_LABELS.get(s, s.title())}</th>" for s in clf_sources)
-
-    # ── stance table ──
-    s_rows = []
-    if thesis_row:
-        for key, label in THESIS_KEYS:
-            stance = str(thesis_row.get(f"{key}__stance", "") or "").strip()
-            score  = thesis_row.get(f"{key}__score", "")
-            if not stance:
-                continue
-            style, _ = STANCE_STYLE.get(stance, STANCE_STYLE["neutral"])
-            try:
-                score_str = f" ({float(score):.2f})" if score and float(score) != 0 else ""
-            except (ValueError, TypeError):
-                score_str = ""
-            s_rows.append(
-                f'<tr><td>{label}</td>'
-                f'<td><span class="stance-badge" style="{style};color:#fff">'
-                f'{stance}{score_str}</span></td></tr>'
-            )
-    stances_html = "\n".join(s_rows) if s_rows else '<tr><td colspan="2">No stance data</td></tr>'
+    ann_html = annotation_section(ann, ann_row or {}) if ann else ""
+    page_css = PAGE_CSS + (ANN_CSS if ann else "")
+    page_js = f"\n  <script>{ANN_JS}</script>" if ann else ""
 
     doi_link = (f'<a href="https://doi.org/{doi}" target="_blank">{doi}</a>'
                 if doi else "—")
@@ -404,7 +314,7 @@ def build_page(i: int, row, thesis_row, n_total: int, cluster_labels: dict,
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{escaped_title}</title>
-  <style>{PAGE_CSS}</style>
+  <style>{page_css}</style>
 </head>
 <body>
   <nav>
@@ -430,23 +340,8 @@ def build_page(i: int, row, thesis_row, n_total: int, cluster_labels: dict,
       <h2>Cluster assignments</h2>
       <table>{clusters_html}</table>
     </section>
-    {f'''<section>
-      <h2>Classifications (LLM)</h2>
-      <div class="clf-hint">
-        <span>Click a badge to read the model's justification.</span>
-        <button data-open="0" onclick="toggleAllReasons(this)">show all</button>
-      </div>
-      <table class="clf-table">
-        <thead><tr><th>Thesis</th>{clf_head}</tr></thead>
-        <tbody>{clf_html}</tbody>
-      </table>
-    </section>''' if clf_html else ''}
-    {f'''<section>
-      <h2>Thesis stances (NLI)</h2>
-      <table>{stances_html}</table>
-    </section>''' if s_rows else ''}
-  </main>
-  <script>{PAGE_JS}</script>
+    {ann_html}
+  </main>{page_js}
 </body>
 </html>"""
 
@@ -481,14 +376,41 @@ def main():
             f"names {len(page_files)} papers — they describe different corpora, "
             "so the pages cannot be named; re-run the pipeline from ingest")
 
-    # Merge the abstract in from the canonical CSV (the cluster file lacks it)
+    # The abstract comes from the canonical CSV (the cluster file lacks it),
+    # joined on paper_id wherever both tables carry one.
     if os.path.exists(CANONICAL_FILE):
         df_base = pd.read_csv(CANONICAL_FILE, dtype=str).fillna("")
-        if "abstract" in df_base.columns and len(df_base) == len(df):
-            df["abstract"] = df_base["abstract"].values
-    df_theses = pd.read_csv(THESES_FILE).fillna("") if os.path.exists(THESES_FILE) else None
-    clf_by_id, thesis_labels, clf_sources = load_clf_data(paper_ids)
-    print(f"  LLM clf data: {len(clf_by_id)} papers, sources: {clf_sources}")
+        if "abstract" in df_base.columns:
+            ID = paper_identity.ID_COLUMN
+            if ID in df_base.columns and ID in df.columns:
+                by_id = dict(zip(df_base[ID].str.strip(), df_base["abstract"]))
+                df["abstract"] = [by_id.get(str(pid or "").strip(), "")
+                                  for pid in df[ID]]
+            elif len(df_base) == len(df):
+                df["abstract"] = df_base["abstract"].values
+
+    # Annotation is asked about before anything of it is touched: off, no
+    # source is opened and no page carries any of it.
+    annotation_on = annotation.enabled(CFG)
+    ann, ann_by_id = None, {}
+    if annotation_on:
+        print("Loading annotation sources…")
+        sources = annotation.load_sources(CFG, paper_ids)
+        if sources:
+            ann = {"claims": annotation.claims(CFG),
+                   "sources": [src.name for src in sources],
+                   "labels": {src.name: src.label for src in sources}}
+            for src in sources:
+                for pid, per_claim in src.data.items():
+                    for claim, value in per_claim.items():
+                        ann_by_id.setdefault(pid, {}).setdefault(claim, {})[src.name] = value
+            print(f"  annotation: {len(ann_by_id)} papers, sources {ann['sources']}")
+        else:
+            print("  No annotation source yielded a stance — pages carry no "
+                  "classification section.")
+    cluster_cols = list(CLUSTER_COLS)
+    if annotation_on:
+        cluster_cols.insert(2, STANCE_CLUSTER_COL)
 
     # Load topic labels for cluster badge text
     cluster_labels: dict[str, dict] = {}
@@ -502,11 +424,8 @@ def main():
     n = len(df)
 
     for i, row in df.iterrows():
-        thesis_row = (df_theses.iloc[i].to_dict()
-                      if df_theses is not None and i < len(df_theses) else None)
-        clf_row = clf_by_id.get(paper_ids[i], {})
-        html = build_page(i, row, thesis_row, n, cluster_labels, clf_row,
-                          thesis_labels, clf_sources,
+        html = build_page(i, row, n, cluster_labels, cluster_cols,
+                          ann=ann, ann_row=ann_by_id.get(paper_ids[i], {}),
                           paper_id=paper_ids[i],
                           prev_page=page_files[i - 1] if i > 0 else "",
                           next_page=page_files[i + 1] if i < n - 1 else "")

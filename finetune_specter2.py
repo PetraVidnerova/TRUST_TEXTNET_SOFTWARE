@@ -48,8 +48,7 @@ CFG = corpus_config.load_or_exit()
 # ── Files (from the corpus configuration) ──────────────────────────────────
 COUPLING_FILE  = CFG.artifact("coupling_npz")
 PAPERS_FILE    = CFG.artifact("clusters")      # has title + abstract columns
-THESES_FILE    = CFG.artifact("annotations")   # fallback for abstract column
-CANONICAL_FILE = CFG.artifact("canonical")     # second fallback for abstracts
+CANONICAL_FILE = CFG.artifact("canonical")     # source of the abstract column
 OUTPUT_ADAPTER = CFG.artifact("adapter_out_dir")  # where to save adapter weights
 # Deliberately not "adapter_dir": that is what embed_specter2.py --finetuned
 # reads, and a training run must not overwrite the adapter in use.
@@ -144,15 +143,13 @@ def encode(model, batch: dict, pool: str = "cls") -> torch.Tensor:
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
-def build_texts(papers_file, theses_file, tokenizer):
+def build_texts(papers_file, canonical_file, tokenizer):
     """Build title + SEP + abstract strings for every paper in the corpus."""
-    import os
     df = pd.read_csv(papers_file).fillna("")
     if "abstract" not in df.columns:
-        # The clusters file carries no abstract column; take it from whichever
-        # upstream artifact is present, in the same row order.
-        fallback = theses_file if os.path.exists(theses_file) else CANONICAL_FILE
-        df2 = pd.read_csv(fallback).fillna("")
+        # The clusters file carries no abstract column; take it from the
+        # canonical corpus table, in the same row order.
+        df2 = pd.read_csv(canonical_file).fillna("")
         df["abstract"] = df2["abstract"].values
     sep = tokenizer.sep_token
     return [
@@ -198,7 +195,7 @@ def main():
     # ── Load tokenizer and build texts ──────────────────────────────────────
     print("Loading tokenizer…")
     tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL)
-    texts = build_texts(PAPERS_FILE, THESES_FILE, tokenizer)
+    texts = build_texts(PAPERS_FILE, CANONICAL_FILE, tokenizer)
     print(f"  {len(texts)} paper texts built")
 
     # ── Build training pairs ─────────────────────────────────────────────────

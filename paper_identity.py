@@ -54,8 +54,8 @@ INDEX_FIELDS = ["row_index", ID_COLUMN,
 
 # Columns compared when deciding whether two tables describe the same papers in
 # the same order, for tables that carry no identifier yet.  Title and DOI alone
-# are not unique in a real bibliography — ARTCON has three rows titled
-# "Artificial consciousness" with no DOI, and two more sharing a title — so
+# are not unique in a real bibliography — ARTCON has three rows sharing one
+# short generic title with no DOI, and two more sharing a title — so
 # authors and year join the key.  Even then it can be ambiguous, which is why
 # :func:`compare_rows` refuses rather than guessing when it is.
 VERIFY_COLUMNS = ("authors", "year", "title", "doi")
@@ -537,33 +537,45 @@ def paper_pages(cfg) -> tuple[list[str], list[str], str | None]:
 # ── Annotation joins ─────────────────────────────────────────────────────────
 
 class UnmatchedAnnotations:
-    """Counts annotations naming an identifier the corpus does not contain.
+    """Counts annotation records that name something the corpus does not have.
 
-    An annotation file is an external artifact: it may cover a different vintage
-    of the corpus.  Those records are skipped, but never silently — the count and
-    the identifiers are reported so a wholesale mismatch is visible.
+    An annotation source is an external artifact: it may cover a different
+    vintage of the corpus, or a claim set this configuration no longer declares.
+    Those records are skipped, but never silently — per source, the count and
+    the offending values are reported so a wholesale mismatch is visible.
+
+    ``kind`` says what was not found: ``"paper"`` (an identifier absent from the
+    corpus) or ``"claim"`` (a claim key absent from ``[annotation].claims``).
     """
 
-    def __init__(self) -> None:
-        self.records: dict[str, int] = {}
-        self.ids: dict[str, set] = {}
+    KINDS = {"paper": "identifier(s) not in this corpus",
+             "claim": "claim key(s) not in the configured claim set"}
 
-    def record(self, source: str, paper_id) -> None:
-        self.records[source] = self.records.get(source, 0) + 1
-        self.ids.setdefault(source, set()).add(str(paper_id))
+    def __init__(self) -> None:
+        self.records: dict[tuple[str, str], int] = {}
+        self.values: dict[tuple[str, str], set] = {}
+
+    def record(self, source: str, value, kind: str = "paper") -> None:
+        if kind not in self.KINDS:
+            raise ValueError(f"unknown kind {kind!r}")
+        key = (source, kind)
+        self.records[key] = self.records.get(key, 0) + 1
+        self.values.setdefault(key, set()).add(str(value))
 
     @property
     def total(self) -> int:
         return sum(self.records.values())
 
+    def count(self, source: str, kind: str = "paper") -> int:
+        return self.records.get((source, kind), 0)
+
     def report(self, printer=print) -> None:
-        for source, count in sorted(self.records.items()):
-            unknown = sorted(self.ids[source])
+        for (source, kind), count in sorted(self.records.items()):
+            unknown = sorted(self.values[(source, kind)])
             shown = ", ".join(unknown[:5])
             more = f", … and {len(unknown) - 5} more" if len(unknown) > 5 else ""
-            printer(f"    {source}: {count} classification(s) skipped — "
-                    f"{len(unknown)} identifier(s) not in this corpus "
-                    f"({shown}{more})")
+            printer(f"    {source}: {count} record(s) skipped — "
+                    f"{len(unknown)} {self.KINDS[kind]} ({shown}{more})")
 
 
 # ── Canonical analysis order ──────────────────────────────────────────────────

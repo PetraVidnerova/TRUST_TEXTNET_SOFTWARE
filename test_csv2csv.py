@@ -29,14 +29,14 @@ SOURCE_ROWS = [
         "EID": "2-s2.0-1",
         "Authors": "Smith, J.",
         "Year": "2019",
-        "Document Title": "Machine consciousness revisited",
+        "Document Title": "Machine perception revisited",
         "Source title": "Journal of Mind",
         "Volume": "12",
         "Issue": "3",
         "Page range": "1-20",
         "DOI": "10.1/aa",
         "Link": "http://a",
-        "Abstract": "We revisit machine consciousness.",
+        "Abstract": "We revisit machine perception.",
     },
     {
         "EID": "2-s2.0-2",
@@ -123,14 +123,14 @@ def test_ingest_maps_every_declared_column(corpus):
         "paper_id": "2-s2.0-1",
         "authors": "Smith, J.",
         "year": "2019",
-        "title": "Machine consciousness revisited",
+        "title": "Machine perception revisited",
         "journal": "Journal of Mind",
         "volume": "12",
         "issue": "3",
         "pages": "1-20",
         "doi": "10.1/aa",
         "url": "http://a",
-        "abstract": "We revisit machine consciousness.",
+        "abstract": "We revisit machine perception.",
     }
 
 
@@ -158,7 +158,7 @@ def test_backfilled_export_wins_over_the_raw_source(corpus):
 def test_raw_source_is_used_when_no_backfilled_export_exists(corpus):
     run_ingest(corpus)
     _, rows = read_canonical(corpus)
-    assert rows[0]["abstract"] == "We revisit machine consciousness."
+    assert rows[0]["abstract"] == "We revisit machine perception."
 
 
 def test_missing_source_refuses_without_writing(corpus):
