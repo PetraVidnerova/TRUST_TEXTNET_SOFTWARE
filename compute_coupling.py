@@ -13,6 +13,12 @@ naming the ``paper_id`` of every row, which ``verify_alignment.py`` checks, and
 the pair CSV names both papers by identifier as well as by row, so which paper a
 row is never has to be inferred.
 
+Every row matched to an OpenAlex id receives that id's references — rows
+sharing one id all do, and couple with each other at the id's full reference
+count; the shared ids are printed.  So are the papers without an id and the ids
+whose reference fetch ``failed`` (or has no recorded outcome): their rows are
+all-zero because nothing is known about them, not because they share nothing.
+
 Output (paths from the corpus configuration):
     "coupling_npz"    — sparse coupling matrix (N×N, scipy CSR), row i = corpus row i
     "coupling_record" — build record: the paper_id sequence the matrix rows hold
@@ -31,6 +37,7 @@ import scipy.sparse as sp
 
 import alignment
 import corpus_config
+import openalex_client
 import paper_identity
 
 CFG = corpus_config.load_or_exit()
@@ -69,29 +76,85 @@ def load_references(cfg) -> pd.DataFrame:
     return pd.read_csv(cfg.artifact("references")).fillna("")
 
 
+def _report_reference_gaps(id_to_rows, status_by_id, printer) -> None:
+    """Warn about matched papers whose references are missing or unknown."""
+    def papers(ids):
+        return sum(len(id_to_rows[oid]) for oid in ids)
+
+    failed = [oid for oid in id_to_rows if status_by_id.get(oid) == "failed"]
+    not_found = [oid for oid in id_to_rows if status_by_id.get(oid) == "not_found"]
+    unknown = [oid for oid in id_to_rows if status_by_id.get(oid) == ""]
+    missing = [oid for oid in id_to_rows if oid not in status_by_id]
+    if failed:
+        printer(f"WARNING: {len(failed)} OpenAlex id(s) ({papers(failed)} papers) "
+                "have references whose fetch failed — their rows couple with "
+                "nothing; re-run fetch_references.py to retry them")
+    if unknown:
+        printer(f"WARNING: {len(unknown)} OpenAlex id(s) ({papers(unknown)} papers) "
+                "have an empty reference list with no recorded status — "
+                "re-run fetch_references.py to settle them")
+    if missing:
+        printer(f"WARNING: {len(missing)} OpenAlex id(s) ({papers(missing)} papers) "
+                "have no reference row at all — re-run fetch_references.py")
+    if not_found:
+        printer(f"  {len(not_found)} OpenAlex id(s) not found by OpenAlex")
+
+
 def coupling_matrix(rows, refs_df, printer=print):
     """The coupling matrix for ``rows`` (in their order) and its non-zero pairs.
 
     Writes nothing, so the result can be compared with a matrix already on disk.
     """
     n = len(rows)
-    id_to_idx = {str(row.get("openalex_id") or ""): i for i, row in enumerate(rows)
-                 if str(row.get("openalex_id") or "").startswith(OPENALEX_PREFIX)}
-    printer(f"Papers: {n}, with OpenAlex ID: {len(id_to_idx)}")
+    # One OpenAlex id may be matched to several rows (a paper ingested twice,
+    # or two entries OpenAlex merged): every one of them receives the id's
+    # references, and so each couples with the others at full reference count.
+    id_to_rows: dict[str, list[int]] = defaultdict(list)
+    for i, row in enumerate(rows):
+        oid = str(row.get("openalex_id") or "").strip()
+        if oid.startswith(OPENALEX_PREFIX):
+            id_to_rows[oid].append(i)
+    with_id = sum(len(idx) for idx in id_to_rows.values())
+    printer(f"Papers: {n}, with OpenAlex ID: {with_id} "
+            f"({len(id_to_rows)} distinct), without: {n - with_id}")
+    shared = {oid: idx for oid, idx in id_to_rows.items() if len(idx) > 1}
+    if shared:
+        printer(f"  {len(shared)} OpenAlex id(s) shared by "
+                f"{sum(len(idx) for idx in shared.values())} papers — each "
+                "receives the id's references:")
+        for oid, idx in sorted(shared.items()):
+            names = ", ".join(str(rows[i].get(paper_identity.ID_COLUMN) or f"row {i}")
+                              for i in idx)
+            printer(f"    {oid}: {names}")
+    openalex_client.warn_unfinished_lookup(rows, printer)
     printer(f"Reference rows loaded: {len(refs_df)}")
+
+    # One reference list per id: the union over duplicate rows of an older
+    # output, which listed an id once per paper carrying it.
+    refs_by_id: dict[str, set[str]] = defaultdict(set)
+    status_by_id: dict[str, str] = {}
+    has_status = "status" in refs_df.columns
+    for _, row in refs_df.iterrows():
+        oid = str(row["openalex_id"]).strip()
+        if oid not in id_to_rows:
+            continue
+        refs = [r.strip() for r in str(row["references"]).split("|") if r.strip()]
+        refs_by_id[oid].update(refs)
+        status = str(row["status"]).strip() if has_status else ""
+        if not has_status:
+            status = "ok" if refs else ""
+        if status_by_id.get(oid) != "ok":
+            status_by_id[oid] = status
+    _report_reference_gaps(id_to_rows, status_by_id, printer)
 
     # Build: cited_work → list of paper indices that cite it (inverted index)
     inverted: dict[str, list[int]] = defaultdict(list)
     total_refs = 0
-    for _, row in refs_df.iterrows():
-        oid = row["openalex_id"]
-        if oid not in id_to_idx:
-            continue
-        idx = id_to_idx[oid]
-        refs = [r.strip() for r in str(row["references"]).split("|") if r.strip()]
-        for ref in refs:
-            inverted[ref].append(idx)
-        total_refs += len(refs)
+    for oid, refs in refs_by_id.items():
+        for idx in id_to_rows[oid]:
+            for ref in refs:
+                inverted[ref].append(idx)
+            total_refs += len(refs)
 
     printer(f"Unique cited works: {len(inverted)}, total reference links: {total_refs}")
 

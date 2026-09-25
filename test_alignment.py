@@ -712,7 +712,9 @@ ARTCON_INPUTS = ("ArtCon_openalex.csv", "ArtCon_references.csv", "ArtCon_couplin
 def test_artcon_coupling_from_the_corpus_table_matches_the_matrix_on_disk(
         monkeypatch):
     """Taking row order from the corpus table instead of the cluster table
-    leaves ARTCON's matrix unchanged.  Computed in memory; nothing is written."""
+    leaves ARTCON's matrix unchanged — except that papers sharing an OpenAlex
+    id now all receive its references, where only the last of them used to.
+    Computed in memory; nothing is written."""
     import scipy.sparse as sp
     import compute_coupling
     monkeypatch.delenv(corpus_config.CONFIG_ENV_VAR, raising=False)
@@ -722,4 +724,17 @@ def test_artcon_coupling_from_the_corpus_table_matches_the_matrix_on_disk(
         rows, compute_coupling.load_references(cfg), printer=lambda *a: None)
     on_disk = sp.load_npz(cfg.artifact("coupling_npz"))
     assert matrix.shape == on_disk.shape
-    assert (matrix != on_disk).nnz == 0
+
+    # Rows the one-row-per-id mapping left out: every holder of a shared id
+    # but the last.
+    last = {}
+    for i, row in enumerate(rows):
+        oid = row.get("openalex_id") or ""
+        if oid.startswith("https://openalex.org/"):
+            last[oid] = i
+    dropped = [i for i, row in enumerate(rows)
+               if (row.get("openalex_id") or "").startswith("https://openalex.org/")
+               and last[row["openalex_id"]] != i]
+    keep = np.setdiff1d(np.arange(matrix.shape[0]), dropped)
+    new, old = matrix.tocsr(), on_disk.tocsr()
+    assert (new[keep][:, keep] != old[keep][:, keep]).nnz == 0

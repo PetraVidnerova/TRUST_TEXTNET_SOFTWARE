@@ -11,10 +11,22 @@ Method
   - Positive pairs: paper pairs with bibliographic coupling score >= min-coupling
   - Saves the LoRA adapter weights (small file, ~few MB)
 
+Before any model loads
+----------------------
+  - `adapter_out_dir` must not resolve to `adapter_dir`, or training would
+    overwrite the adapter the embedding step reads — refused.
+  - The coupling matrix must pass the alignment guard against the corpus table
+    (its build record names the `paper_id` of every row) — refused otherwise,
+    naming the divergence.  Text *i* is then the title + abstract of the paper
+    whose `paper_id` is record row *i*, taken from that same corpus table.
+  - At least one pair must reach `min_coupling` — refused otherwise.
+
 After training
 --------------
   The adapter is written to the configuration's `adapter_out_dir`
-  (default `specter2_finetuned/`).  `embed_specter2.py --finetuned` reads
+  (default `specter2_finetuned/`), with `training.json` beside it recording the
+  resolved hyperparameters, the base model, the coupling matrix's digest and
+  the pair count.  `embed_specter2.py --finetuned` reads
   `adapter_dir` (default `finnedtuned_model/`) — a separate key, so training
   never overwrites the adapter the embedding step is currently using.  Point
   `adapter_dir` at the new directory once a run is worth embedding with.
@@ -30,7 +42,11 @@ Usage
   python finetune_specter2.py --config other_corpus.toml
 """
 import argparse
+import json
+import os
 import random
+from dataclasses import dataclass
+from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
@@ -41,17 +57,21 @@ from transformers import AutoTokenizer, get_linear_schedule_with_warmup
 from adapters import AutoAdapterModel, LoRAConfig
 from tqdm import tqdm
 
+import alignment
 import corpus_config
+import paper_identity
 
 CFG = corpus_config.load_or_exit()
 
 # ── Files (from the corpus configuration) ──────────────────────────────────
 COUPLING_FILE  = CFG.artifact("coupling_npz")
-PAPERS_FILE    = CFG.artifact("clusters")      # has title + abstract columns
-CANONICAL_FILE = CFG.artifact("canonical")     # source of the abstract column
+# Texts come from the corpus table the coupling matrix was built from
+# (paper_identity.corpus_rows), joined on paper_id through its build record.
 OUTPUT_ADAPTER = CFG.artifact("adapter_out_dir")  # where to save adapter weights
 # Deliberately not "adapter_dir": that is what embed_specter2.py --finetuned
 # reads, and a training run must not overwrite the adapter in use.
+ADAPTER_IN_USE = CFG.artifact("adapter_dir")
+TRAINING_RECORD = "training.json"
 
 # ── Defaults (from [spaces.semantic] / [spaces.finetuned]) ─────────────────
 BASE_MODEL     = str(CFG.get("spaces.semantic.base_model"))
@@ -143,19 +163,58 @@ def encode(model, batch: dict, pool: str = "cls") -> torch.Tensor:
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
-def build_texts(papers_file, canonical_file, tokenizer):
-    """Build title + SEP + abstract strings for every paper in the corpus."""
-    df = pd.read_csv(papers_file).fillna("")
-    if "abstract" not in df.columns:
-        # The clusters file carries no abstract column; take it from the
-        # canonical corpus table, in the same row order.
-        df2 = pd.read_csv(canonical_file).fillna("")
-        df["abstract"] = df2["abstract"].values
-    sep = tokenizer.sep_token
-    return [
-        (row["title"] or "") + sep + (row.get("abstract") or "")
-        for _, row in df.iterrows()
-    ]
+def check_adapter_dirs(out_dir: str, in_use: str) -> None:
+    """Refuse when training would write into the adapter embedding reads."""
+    if os.path.realpath(out_dir) == os.path.realpath(in_use):
+        corpus_config.fail(
+            f"[artifacts].adapter_out_dir ({out_dir}) resolves to the same "
+            f"directory as [artifacts].adapter_dir ({in_use}) — training would "
+            "overwrite the adapter embed_specter2.py --finetuned reads. Point "
+            "adapter_out_dir somewhere else.")
+
+
+def coupling_preflight(cfg) -> tuple[list[dict], str, list[str]]:
+    """Prove the coupling matrix against the corpus table, or refuse.
+
+    Returns the corpus rows, their table, and the ``paper_id`` sequence the
+    matrix's build record names — row *i* of the matrix is that paper.
+    """
+    ids, table, problems = alignment.corpus_ids(cfg)
+    if problems:
+        corpus_config.fail("the corpus table cannot vouch for the coupling "
+                           "matrix — " + "; ".join(problems))
+    key = alignment.COUPLING_ARTIFACT[0]
+    check = alignment.check_artifact(cfg, key, f"[artifacts].{key}", ids)
+    if check.status == alignment.NOT_BUILT:
+        corpus_config.fail(f"no coupling matrix at {check.path} — run "
+                           "fetch_references.py and compute_coupling.py first")
+    divergences = [*check.problems,
+                   *alignment.corpus_table_divergence(cfg, ids, table)]
+    if check.failed or divergences:
+        corpus_config.fail(
+            f"coupling matrix {check.path} is not aligned with the corpus table "
+            f"{table}: " + "; ".join(divergences)
+            + " — rebuild it with compute_coupling.py before fine-tuning")
+    record = alignment.read_build_record(check.record)
+    rows = paper_identity.read_table(table)
+    return rows, table, [str(pid).strip() for pid in record[alignment.IDS_KEY]]
+
+
+def build_texts(rows: list[dict], paper_ids: list[str], sep: str) -> list[str]:
+    """Title + ``sep`` + abstract for each paper, in ``paper_ids`` order.
+
+    ``paper_ids`` is the coupling matrix's build record, so text *i* is the
+    paper matrix row *i* holds — joined on identifier, never on position.
+    """
+    by_id = {str(row.get(paper_identity.ID_COLUMN) or "").strip(): row
+             for row in rows}
+    missing = [pid for pid in paper_ids if pid not in by_id]
+    if missing:
+        raise paper_identity.IdentityError(
+            f"{len(missing)} paper(s) of the coupling matrix are not in the "
+            f"corpus table: {', '.join(missing[:paper_identity.REPORT_LIMIT])}")
+    return [(by_id[pid].get("title") or "") + sep + (by_id[pid].get("abstract") or "")
+            for pid in paper_ids]
 
 
 def build_pairs(coupling_npz, min_coupling):
@@ -175,6 +234,66 @@ def build_pairs(coupling_npz, min_coupling):
     return filtered
 
 
+def require_pairs(pairs, min_coupling: int, coupling_npz: str) -> None:
+    if pairs:
+        return
+    mat = sp.load_npz(coupling_npz)
+    top = int(mat.max()) if mat.nnz else 0
+    corpus_config.fail(
+        f"no paper pair in {coupling_npz} shares at least {min_coupling} "
+        f"references (the highest coupling is {top}), so there is nothing to "
+        "train on — lower [spaces.finetuned].min_coupling or pass "
+        "--min-coupling" + (f" {top}" if top else "")
+        + ("" if top else "; the matrix is empty — check fetch_references.py's "
+           "summary for failed fetches"))
+
+
+@dataclass
+class Plan:
+    """Everything training needs that can be checked without a model."""
+    rows: list[dict]
+    table: str
+    paper_ids: list[str]
+    pairs: list[tuple[int, int]]
+    # Digest of the coupling matrix as proved and read here, before training,
+    # so training.json names the matrix trained on even if it is rebuilt meanwhile.
+    coupling_sha256: str
+
+
+def preflight(cfg, min_coupling: int) -> Plan:
+    """Every refusal, in order, before any model or tokenizer is loaded."""
+    check_adapter_dirs(cfg.artifact("adapter_out_dir"), cfg.artifact("adapter_dir"))
+    rows, table, paper_ids = coupling_preflight(cfg)
+    coupling_npz = cfg.artifact("coupling_npz")
+    pairs = build_pairs(coupling_npz, min_coupling)
+    require_pairs(pairs, min_coupling, coupling_npz)
+    return Plan(rows, table, paper_ids, pairs, alignment.file_digest(coupling_npz))
+
+
+def write_training_record(out_dir: str, plan: Plan, hyperparameters: dict) -> str:
+    """``training.json``: what this adapter was trained from and how."""
+    path = os.path.join(out_dir, TRAINING_RECORD)
+    payload = {
+        "base_model": BASE_MODEL,
+        "proximity_adapter": PROXY_ADAPTER,
+        "hyperparameters": hyperparameters,
+        "coupling": {
+            "path": COUPLING_FILE,
+            "sha256": plan.coupling_sha256,
+            "record": alignment.record_path(CFG, alignment.COUPLING_ARTIFACT[0]),
+        },
+        "corpus_table": plan.table,
+        "papers": len(plan.paper_ids),
+        "pairs": len(plan.pairs),
+        "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=1, ensure_ascii=False)
+    os.replace(tmp, path)
+    return path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     corpus_config.add_config_argument(parser)
@@ -187,6 +306,13 @@ def main():
     args = parser.parse_args()
 
     set_seed(SEED)
+    # Every refusal comes before any model loads.
+    plan = preflight(CFG, args.min_coupling)
+    pairs = plan.pairs
+    print(f"Coupling matrix {COUPLING_FILE} aligned with {plan.table} "
+          f"({len(plan.paper_ids)} papers)")
+    print(f"  {len(pairs)} positive pairs (min coupling={args.min_coupling})")
+
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"Device: {device}")
     if device == "cpu":
@@ -195,12 +321,8 @@ def main():
     # ── Load tokenizer and build texts ──────────────────────────────────────
     print("Loading tokenizer…")
     tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL)
-    texts = build_texts(PAPERS_FILE, CANONICAL_FILE, tokenizer)
+    texts = build_texts(plan.rows, plan.paper_ids, tokenizer.sep_token)
     print(f"  {len(texts)} paper texts built")
-
-    # ── Build training pairs ─────────────────────────────────────────────────
-    pairs = build_pairs(COUPLING_FILE, args.min_coupling)
-    print(f"  {len(pairs)} positive pairs (min coupling={args.min_coupling})")
 
     dataset = CouplingPairDataset(texts, pairs)
     loader  = DataLoader(dataset, batch_size=args.batch_size, shuffle=True,
@@ -269,7 +391,20 @@ def main():
     # ── Save adapter ──────────────────────────────────────────────────────────
     CFG.ensure_output_dir()
     model.save_adapter(OUTPUT_ADAPTER, "coupling_lora")
+    record = write_training_record(OUTPUT_ADAPTER, plan, {
+        "epochs": args.epochs,
+        "learning_rate": args.lr,
+        "batch_size": args.batch_size,
+        "min_coupling": args.min_coupling,
+        "lora_rank": args.lora_rank,
+        "lora_alpha": LORA_ALPHA,
+        "lora_dropout": LORA_DROPOUT,
+        "max_length": MAX_LENGTH,
+        "pool": args.pool,
+        "seed": SEED,
+    })
     print(f"\nSaved LoRA adapter → {OUTPUT_ADAPTER}/")
+    print(f"Written {record}")
     print("To embed with it, point [artifacts].adapter_dir at that directory, then:")
     print("  uv run python3 embed_specter2.py --finetuned")
 
