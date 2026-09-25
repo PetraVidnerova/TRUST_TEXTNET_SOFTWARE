@@ -75,6 +75,16 @@ max_retries   = 6
 # `verify_alignment.py` through the build record its writer leaves beside it;
 # `rebuild_spaces.py` rebuilds the enabled spaces and runs that check.
 #
+# Who honours `enabled` today: the guard and the rebuild (a disabled space is
+# neither checked nor built), `cluster_papers.py` and `topic_model.py` (a
+# disabled space asked for by name is refused; `cluster_papers.py` with no
+# --method skips it and says so; either drops its stale cluster_* columns),
+# and `export_paper_pages.py` (lists no column of a disabled space).  Those
+# analysis stages also prove the array against the clusters table before
+# fitting, refusing a diverged or unrecorded one, and record what produced each
+# column in `{prefix}_clusters.record.json`.  Not yet: `export_html.py`, the
+# comparison family, the keyword graph and the Gephi export.
+#
 # `strategy` says how that space's similarity graph is built, and is per space
 # because thresholds are: "threshold" keeps every pair whose cosine is at or
 # above `threshold`, "knn" keeps each paper's `knn_k` nearest neighbours

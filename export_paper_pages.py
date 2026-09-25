@@ -14,6 +14,11 @@ source — the NLI table and each configured JSONL file — joined by identifier
 records naming a paper or claim this corpus does not contain are counted and
 reported rather than dropped in silence.
 
+The cluster rows a page lists come from analysis_record.METHODS: the columns
+of every enabled representation space (lexical ones included), the keyword
+columns, and the stance column only with annotation on; topic columns carry
+their label files' text.
+
 Inputs, the output directory and the link back to the viewer all come from the
 corpus configuration (see corpus_config.py).
 
@@ -28,6 +33,7 @@ import os
 import re
 import pandas as pd
 
+import analysis_record
 import annotation
 import corpus_config
 import paper_identity
@@ -36,8 +42,6 @@ CFG = corpus_config.load_or_exit()
 
 CLUSTERS_FILE        = CFG.artifact("clusters")
 CANONICAL_FILE       = CFG.artifact("canonical")
-TOPIC_LABELS_FILE    = CFG.artifact("topic_labels")
-TOPIC_LABELS_FT_FILE = CFG.artifact("topic_labels_ft")
 OUTPUT_DIR           = CFG.artifact("paper_pages_dir")
 # Artifacts that live alongside the pages and are emphatically not pages.  The
 # stale sweep must never touch them, which matters when a corpus points
@@ -50,21 +54,6 @@ NOT_A_PAGE = {os.path.basename(CFG.artifact("graph_html")),
 # where "back" goes.
 BACK_LINK = os.path.relpath(CFG.artifact("viewer_entry"),
                             os.path.abspath(OUTPUT_DIR)).replace(os.sep, "/")
-
-CLUSTER_COLS = [
-    ("cluster_embeddings",           "Embeddings (HDBSCAN)"),
-    ("cluster_keywords",             "Keywords (HDBSCAN)"),
-    ("cluster_louvain_embeddings",   "Louvain / embeddings"),
-    ("cluster_louvain_keywords",     "Louvain / keywords"),
-    ("cluster_topic",                "BERTopic"),
-    ("cluster_embeddings_ft",        "Embeddings FT (HDBSCAN)"),
-    ("cluster_louvain_embeddings_ft","Louvain / embeddings FT"),
-    ("cluster_topic_ft",             "BERTopic (fine-tuned)"),
-]
-
-# The stance clustering column belongs to the annotation plugin; it is shown
-# only when the plugin is on.
-STANCE_CLUSTER_COL = ("cluster_stance", "Stance (HDBSCAN)")
 
 STANCE_STYLE = {
     "supports": "background:#44dd88;border-color:#22bb66",
@@ -408,17 +397,21 @@ def main():
         else:
             print("  No annotation source yielded a stance — pages carry no "
                   "classification section.")
-    cluster_cols = list(CLUSTER_COLS)
-    if annotation_on:
-        cluster_cols.insert(2, STANCE_CLUSTER_COL)
+    # Which cluster columns a page lists, and their labels, come from the
+    # registry: enabled spaces only, the stance column only with annotation
+    # on, and every topic column with the label file it was written beside.
+    methods = analysis_record.shown(CFG)
+    cluster_cols = [(m.column, m.label) for m in methods]
 
     # Load topic labels for cluster badge text
     cluster_labels: dict[str, dict] = {}
-    for col, fname in [("cluster_topic", TOPIC_LABELS_FILE),
-                       ("cluster_topic_ft", TOPIC_LABELS_FT_FILE)]:
+    for m in methods:
+        if m.labels_key is None:
+            continue
+        fname = CFG.artifact(m.labels_key)
         if os.path.exists(fname):
             with open(fname, encoding="utf-8") as f:
-                cluster_labels[col] = json.load(f)
+                cluster_labels[m.column] = json.load(f)
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     n = len(df)

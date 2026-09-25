@@ -461,6 +461,25 @@ def test_stance_clustering_runs_with_annotation_on(claimed):
         rows = list(csv.DictReader(f))
     assert all(r["cluster_stance"] != "" for r in rows)
 
+    import hashlib
+    record = json.loads(derived(claimed, "Mini_clusters.record.json")
+                        .read_text(encoding="utf-8"))
+    entry = record["columns"]["cluster_stance"]
+    assert entry["method"] == "hdbscan"
+    assert entry["space"] is None
+    assert entry["input"].endswith("Mini_theses.csv")
+    assert entry["input_sha256"] == hashlib.sha256(
+        derived(claimed, "Mini_theses.csv").read_bytes()).hexdigest()
+    assert entry["params"]["claims"] == CLAIMED_KEYS
+
+
+def test_pages_list_the_stance_row_with_annotation_on(tmp_path, claimed):
+    import shutil
+    root = Path(shutil.copytree(claimed, tmp_path / "copy"))
+    run("cluster_papers.py", "--method", "stance", cwd=root)
+    run("export_paper_pages.py", cwd=root)
+    assert "<td>Stance (HDBSCAN)</td>" in page_for(root, KEYS[0])
+
 
 def test_stance_clustering_without_an_nli_table_is_refused(tmp_path, claimed):
     import shutil

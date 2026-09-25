@@ -294,6 +294,10 @@ ARTIFACT_TEMPLATES: dict[str, str] = {
     "finetuned_record": "specter2finetuned_embeddings.record.json",
     "lexical_record": "tfidf_embeddings.record.json",
     "coupling_record": "{prefix}_coupling.record.json",
+    # Provenance of the clusters table: for each cluster_* column, the space,
+    # method and parameters that produced it and a digest of its input
+    # (analysis_record.py).  Rewritten after every write of the table.
+    "clusters_record": "{prefix}_clusters.record.json",
     # Topic labels, per space
     "topic_labels": "topic_labels.json",
     "topic_labels_ft": "topic_labels_ft.json",

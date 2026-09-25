@@ -23,11 +23,22 @@ N x N (kNN adds an int64 index array and the edge accumulator on top). Each
 space decides for itself whether its graph is every pair above its threshold or
 each paper's nearest neighbours (`[spaces.<name>].strategy`).
 
+Representation spaces (analysis_record.py): a method computed from a space
+honours `[spaces.<name>].enabled`, and its array is proven against the cluster
+table's `paper_id` sequence with the alignment guard before anything is
+fitted.  Asked for by name, a disabled or unbuilt space is refused; under `all`
+it is skipped with the reason printed.  An array that has diverged from the
+table — or has no build record — is refused either way, before any fit, so
+nothing is written.  A disabled space's stale columns are dropped.  A space
+method needs verified identifiers; only the keyword methods still fall back to
+row order without them.
+
 Output: the configured "clusters" artifact, with one cluster_* column per
-method that has been run (−1 = noise).  The table carries each paper's
-`paper_id` through from the index, so downstream joins are by identity; row
-order still addresses the embedding arrays, and is checked against the index
-before anything is written.
+method that has been run (−1 = noise) — a method that was not run writes no
+column, and keeps whatever column the table already had.  The table carries
+each paper's `paper_id` through from the index, so downstream joins are by
+identity.  After every write, the "clusters_record" artifact says which space,
+method, parameters and input (with its digest) produced each column.
 
 Usage:
     uv run python3 cluster_papers.py               # all methods
@@ -43,12 +54,15 @@ Usage:
     uv run python3 cluster_papers.py --config other_corpus.toml
 """
 import argparse
+import os
+
 import numpy as np
 import pandas as pd
 import umap
 import hdbscan
 from collections import Counter
 
+import analysis_record
 import annotation
 import corpus_config
 import graph_construction
@@ -56,16 +70,15 @@ import paper_identity
 
 CFG = corpus_config.load_or_exit()
 
-EMBEDDINGS_FILE    = CFG.artifact("semantic_embeddings")
-EMBEDDINGS_FT_FILE = CFG.artifact("finetuned_embeddings")
-TFIDF_FILE         = CFG.artifact("lexical_embeddings")
 INDEX_FILE         = CFG.artifact("index")
 
 # TF-IDF cosine similarities are far smaller than SPECTER2's (~0.02 median vs
 # ~0.91), so the lexical similarity graph carries its own, much lower threshold.
-EMB_THRESHOLD   = float(CFG.get("spaces.semantic.threshold", 0.94))
-EMB_FT_THRESHOLD = float(CFG.get("spaces.finetuned.threshold", 0.94))
-TFIDF_THRESHOLD = float(CFG.get("spaces.lexical.threshold", 0.10))
+SPACE_THRESHOLD = {
+    "semantic":  float(CFG.get("spaces.semantic.threshold", 0.94)),
+    "finetuned": float(CFG.get("spaces.finetuned.threshold", 0.94)),
+    "lexical":   float(CFG.get("spaces.lexical.threshold", 0.10)),
+}
 KEYWORDS_FILE   = CFG.artifact("keywords")
 OUTPUT_FILE     = CFG.artifact("clusters")
 
@@ -119,27 +132,6 @@ def check_donor(df, path, order):
     if problems:
         raise paper_identity.IdentityError(paper_identity.describe_problems(
             problems, f"{path} is not aligned with the corpus table"))
-
-
-def load_embeddings():
-    print("Loading SPECTER2 embeddings…")
-    mat = np.load(EMBEDDINGS_FILE)
-    print(f"  {mat.shape[0]} papers × {mat.shape[1]} dims")
-    return mat, NN_EMBEDDINGS   # n_neighbors tuned for embedding space
-
-
-def load_embeddings_ft():
-    print("Loading fine-tuned SPECTER2 embeddings…")
-    mat = np.load(EMBEDDINGS_FT_FILE)
-    print(f"  {mat.shape[0]} papers × {mat.shape[1]} dims")
-    return mat, NN_EMBEDDINGS
-
-
-def load_tfidf_embeddings():
-    print("Loading TF-IDF embeddings…")
-    mat = np.load(TFIDF_FILE)
-    print(f"  {mat.shape[0]} papers × {mat.shape[1]} dims")
-    return mat, NN_LEXICAL   # n_neighbors tuned for the high-dim lexical space
 
 
 def load_keyword_tfidf():
@@ -262,30 +254,11 @@ def _similarity_graph(embeddings, space, threshold):
     return G
 
 
-def run_louvain_embeddings(order):
-    """Louvain on cosine-similarity graph (SPECTER2 embeddings)."""
-    threshold = EMB_THRESHOLD
-    print("Louvain (embeddings): loading embeddings…")
-    embeddings = np.load(EMBEDDINGS_FILE).astype(np.float32)
-    G = _similarity_graph(embeddings, "semantic", threshold)
-    return _louvain_on_graph(G, len(embeddings), order)
-
-
-def run_louvain_embeddings_ft(order):
-    """Louvain on cosine-similarity graph (fine-tuned SPECTER2 embeddings)."""
-    threshold = EMB_FT_THRESHOLD
-    print("Louvain (fine-tuned embeddings): loading embeddings…")
-    embeddings = np.load(EMBEDDINGS_FT_FILE).astype(np.float32)
-    G = _similarity_graph(embeddings, "finetuned", threshold)
-    return _louvain_on_graph(G, len(embeddings), order)
-
-
-def run_louvain_tfidf(order):
-    """Louvain on cosine-similarity graph (TF-IDF embeddings)."""
-    threshold = TFIDF_THRESHOLD
-    print("Louvain (TF-IDF): loading embeddings…")
-    embeddings = np.load(TFIDF_FILE).astype(np.float32)
-    G = _similarity_graph(embeddings, "lexical", threshold)
+def run_louvain_space(loaded, order):
+    """Louvain on one representation space's similarity graph."""
+    print(f"Louvain ({loaded.space}): {loaded.path}")
+    embeddings = loaded.array.astype(np.float32)
+    G = _similarity_graph(embeddings, loaded.space, SPACE_THRESHOLD[loaded.space])
     return _louvain_on_graph(G, len(embeddings), order)
 
 
@@ -339,16 +312,57 @@ def _hdbscan(matrix, name, min_cluster_size):
     return labels
 
 
+# --method name → the cluster_* column it writes (analysis_record.METHODS says
+# which space, if any, each column is computed from).
+METHOD_COLUMNS = {
+    "embeddings":            "cluster_embeddings",
+    "keywords":              "cluster_keywords",
+    "stance":                STANCE_COLUMN,
+    "louvain_embeddings":    "cluster_louvain_embeddings",
+    "louvain_keywords":      "cluster_louvain_keywords",
+    "embeddings_ft":         "cluster_embeddings_ft",
+    "louvain_embeddings_ft": "cluster_louvain_embeddings_ft",
+    "tfidf":                 "cluster_tfidf",
+    "louvain_tfidf":         "cluster_louvain_tfidf",
+}
+
+# UMAP n_neighbors per space, tuned to each (the lexical space is high-dim).
+SPACE_NEIGHBORS = {"semantic": NN_EMBEDDINGS, "finetuned": NN_EMBEDDINGS,
+                   "lexical": NN_LEXICAL}
+
+
+def umap_hdbscan_params(n_neighbors):
+    return {"umap_n_neighbors": n_neighbors,
+            "umap_n_components": UMAP_N_COMPONENTS,
+            "umap_min_dist": UMAP_MIN_DIST,
+            "umap_metric": "cosine",
+            "random_state": UMAP_RANDOM_STATE,
+            "hdbscan_min_cluster_size": HDBSCAN_MIN_CLUSTER_SIZE,
+            "hdbscan_min_samples": HDBSCAN_MIN_SAMPLES,
+            "hdbscan_metric": "euclidean",
+            "cluster_selection_method": "leaf"}
+
+
+def louvain_space_params(space):
+    """What decided the graph Louvain ran on: the space's strategy and cut."""
+    strategy = graph_construction.strategy_for(CFG, space)
+    params = {"strategy": strategy}
+    if strategy == graph_construction.STRATEGY_KNN:
+        params["knn_k"] = graph_construction.knn_k_for(CFG, space)
+    else:
+        params["threshold"] = SPACE_THRESHOLD[space]
+    params["seed"] = LOUVAIN_SEED
+    return params
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     corpus_config.add_config_argument(parser)
-    parser.add_argument("--method",
-                        choices=["embeddings", "keywords", "stance",
-                                 "louvain_embeddings", "louvain_keywords",
-                                 "embeddings_ft", "louvain_embeddings_ft",
-                                 "tfidf", "louvain_tfidf", "all"],
+    parser.add_argument("--method", choices=[*METHOD_COLUMNS, "all"],
                         default="all")
     args = parser.parse_args()
+    requested = args.method != "all"
+    wanted = set(METHOD_COLUMNS) if not requested else {args.method}
 
     # Stance clustering belongs to the annotation plugin.  Asked for by name
     # with the plugin off it is refused; under `all` it is skipped, said so.
@@ -361,10 +375,10 @@ def main():
     if args.method == "all" and not annotation_on:
         print("  stance clustering skipped: annotation is off "
               "([annotation].enabled = false)")
+        wanted.discard("stance")
 
     # Start from existing clusters file if present so previous results are preserved
-    import os
-    if os.path.exists(OUTPUT_FILE) and args.method != "all":
+    if os.path.exists(OUTPUT_FILE) and requested:
         source_table = OUTPUT_FILE
     else:
         source_table = INDEX_FILE
@@ -380,104 +394,122 @@ def main():
         print(f"  attached {paper_identity.ID_COLUMN} from {how}")
 
     # Clustering runs in identifier order, not table order, so a re-ingest that
-    # moves a paper's row cannot move it between clusters.  Anything that stops
-    # identity being established leaves the historical row-order behaviour in
-    # place, said out loud — refusing here and then printing a fallback notice
-    # would be two answers to one question.
+    # moves a paper's row cannot move it between clusters.  Only the keyword
+    # methods may fall back to row order when identity cannot be established:
+    # a space method is refused below, since its array cannot be proven to
+    # describe these papers at all.
     ids = (index[paper_identity.ID_COLUMN]
            if paper_identity.ID_COLUMN in index.columns and not problems else [])
     order = paper_identity.CanonicalOrder(ids)
+    table_ids = ["" if pd.isna(v) else str(v).strip() for v in ids]
     if order.usable:
         print(f"  clustering in canonical {paper_identity.ID_COLUMN} order "
               f"({len(index)} papers)")
     else:
         for problem in problems:
             print(f"  warning: {problem}")
-        print("  warning: no usable identifiers — clustering falls back to row "
-              "order, so results depend on the order the corpus was ingested "
-              "in; run migrate_identity.py to attach identifiers")
+        print("  warning: no usable identifiers — only the keyword methods fall "
+              "back to row order (their results then depend on the order the "
+              "corpus was ingested in); every method computed from a "
+              "representation space will be refused. Run migrate_identity.py "
+              "to attach identifiers")
 
-    do_emb          = args.method in ("embeddings",           "all")
-    do_kw           = args.method in ("keywords",             "all")
-    do_stance       = annotation_on and args.method in ("stance", "all")
-    do_louv_emb     = args.method in ("louvain_embeddings",   "all")
-    do_louv_kw      = args.method in ("louvain_keywords",     "all")
-    do_emb_ft       = args.method in ("embeddings_ft",        "all")
-    do_louv_emb_ft  = args.method in ("louvain_embeddings_ft","all")
-    do_tfidf        = args.method in ("tfidf",                "all")
-    do_louv_tfidf   = args.method in ("louvain_tfidf",        "all")
+    # Preflight every requested space method before any fit: a disabled or
+    # unbuilt space asked for by name is refused, and under `all` skipped with
+    # the reason; a diverged array stops the whole run, so nothing is written
+    # and no half-updated table is left behind.
+    checks = {}
+    for name in sorted(wanted, key=list(METHOD_COLUMNS).index):
+        space = analysis_record.METHODS[METHOD_COLUMNS[name]].space
+        if space is None:
+            continue
+        if space not in checks:
+            checks[space] = analysis_record.check_space(
+                CFG, space, table_ids, requested=requested, table=source_table)
+        if isinstance(checks[space], str):
+            print(f"  {name} skipped: {checks[space]}")
+            wanted.discard(name)
 
-    # A refusal from the identity layer is a deliberate stop, not a crash.
-    try:
-        if do_emb:
-            mat, nn = load_embeddings()
-            index["cluster_embeddings"] = run_clustering(mat, nn, "embeddings", order)
-        elif "cluster_embeddings" not in index.columns:
-            index["cluster_embeddings"] = -1
+    index = analysis_record.drop_disabled(CFG, index)
 
-        if do_kw:
+    loaded = {}
+
+    def space_input(space):
+        if space not in loaded:
+            loaded[space] = analysis_record.load_checked(checks[space], space)
+            print(f"Loaded {space} array {loaded[space].path}: "
+                  f"{loaded[space].array.shape[0]} papers × "
+                  f"{loaded[space].array.shape[1]} dims")
+        return loaded[space]
+
+    entries = {}
+
+    def put(name, labels, params, input_entry):
+        column = METHOD_COLUMNS[name]
+        index[column] = labels
+        entries[column] = input_entry(analysis_record.METHODS[column], params)
+
+    def from_space(space):
+        arr = space_input(space)
+        return lambda method, params: analysis_record.entry(
+            method, params, arr.path, arr.sha256)
+
+    def from_file(path):
+        return lambda method, params: analysis_record.file_entry(method, params, path)
+
+    def run_method(name):
+        space = analysis_record.METHODS[METHOD_COLUMNS[name]].space
+        if name in ("embeddings", "embeddings_ft", "tfidf"):
+            nn = SPACE_NEIGHBORS[space]
+            put(name, run_clustering(space_input(space).array, nn, name, order),
+                umap_hdbscan_params(nn), from_space(space))
+        elif name in ("louvain_embeddings", "louvain_embeddings_ft", "louvain_tfidf"):
+            put(name, run_louvain_space(space_input(space), order),
+                louvain_space_params(space), from_space(space))
+        elif name == "keywords":
             mat, nn, donor = load_keyword_tfidf()
             check_donor(donor, KEYWORDS_FILE, order)
-            index["cluster_keywords"] = run_clustering(mat, nn, "keywords", order)
-        elif "cluster_keywords" not in index.columns:
-            index["cluster_keywords"] = -1
-
-        if do_stance:
+            put(name, run_clustering(mat, nn, "keywords", order),
+                {**umap_hdbscan_params(nn), "features": "keyword tf-idf"},
+                from_file(KEYWORDS_FILE))
+        elif name == "louvain_keywords":
+            put(name, run_louvain_keywords(order),
+                {"min_shared_keywords": LOUVAIN_MIN_SHARED_KW,
+                 "seed": LOUVAIN_SEED},
+                from_file(KEYWORDS_FILE))
+        elif name == "stance":
             ids = [str(v or "").strip() for v in index[paper_identity.ID_COLUMN]] \
                 if paper_identity.ID_COLUMN in index.columns else []
             mat = load_stance(ids) if ids and all(ids) else None
             if mat is not None:
-                index[STANCE_COLUMN] = run_stance_clustering(mat, order)
-            elif args.method == "stance":
+                put(name, run_stance_clustering(mat, order),
+                    {"hdbscan_min_cluster_size": HDBSCAN_STANCE_MIN_CLUSTER_SIZE,
+                     "hdbscan_min_samples": HDBSCAN_MIN_SAMPLES,
+                     "hdbscan_metric": "euclidean",
+                     "cluster_selection_method": "leaf",
+                     "claims": [c["key"] for c in annotation.claims(CFG)]},
+                    from_file(annotation.nli_table_path(CFG)))
+            elif requested:
                 corpus_config.fail(
                     f"no stance data to cluster — {annotation.nli_table_path(CFG)} "
                     "is missing or joins no paper; run classify_theses.py")
             else:
                 print("  stance clustering skipped: no NLI stance table to "
                       "cluster (run classify_theses.py)")
-        elif not annotation_on and STANCE_COLUMN in index.columns:
-            # A column left by an earlier run with annotation on: with the
-            # plugin off nothing may carry it forward.
-            index = index.drop(columns=[STANCE_COLUMN])
-            print(f"  dropped the stale {STANCE_COLUMN} column: annotation is off")
 
-        if do_louv_emb:
-            index["cluster_louvain_embeddings"] = run_louvain_embeddings(order)
-        elif "cluster_louvain_embeddings" not in index.columns:
-            index["cluster_louvain_embeddings"] = -1
-
-        if do_louv_kw:
-            index["cluster_louvain_keywords"] = run_louvain_keywords(order)
-        elif "cluster_louvain_keywords" not in index.columns:
-            index["cluster_louvain_keywords"] = -1
-
-        if do_emb_ft and os.path.exists(EMBEDDINGS_FT_FILE):
-            mat, nn = load_embeddings_ft()
-            index["cluster_embeddings_ft"] = run_clustering(mat, nn, "embeddings_ft", order)
-        elif "cluster_embeddings_ft" not in index.columns:
-            index["cluster_embeddings_ft"] = -1
-
-        if do_louv_emb_ft and os.path.exists(EMBEDDINGS_FT_FILE):
-            index["cluster_louvain_embeddings_ft"] = run_louvain_embeddings_ft(order)
-        elif "cluster_louvain_embeddings_ft" not in index.columns:
-            index["cluster_louvain_embeddings_ft"] = -1
-
-        if do_tfidf and os.path.exists(TFIDF_FILE):
-            mat, nn = load_tfidf_embeddings()
-            index["cluster_tfidf"] = run_clustering(mat, nn, "tfidf", order)
-        elif "cluster_tfidf" not in index.columns:
-            index["cluster_tfidf"] = -1
-
-        if do_louv_tfidf and os.path.exists(TFIDF_FILE):
-            index["cluster_louvain_tfidf"] = run_louvain_tfidf(order)
-        elif "cluster_louvain_tfidf" not in index.columns:
-            index["cluster_louvain_tfidf"] = -1
+    # A refusal from the identity layer is a deliberate stop, not a crash.
+    # Methods run in METHOD_COLUMNS order, which is the order their columns
+    # are added to a fresh table.
+    try:
+        for name in METHOD_COLUMNS:
+            if name in wanted:
+                run_method(name)
     except paper_identity.IdentityError as exc:
         corpus_config.fail(str(exc))
 
-    CFG.ensure_output_dir()
-    index.to_csv(OUTPUT_FILE, index=False)
+    record = analysis_record.write(CFG, index, entries)
     print(f"\nWritten {OUTPUT_FILE}")
+    print(f"Written {record}  ({len(entries)} column(s) recorded)")
 
 
 if __name__ == "__main__":
