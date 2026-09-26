@@ -250,6 +250,12 @@ DEFAULTS: dict = {
         "layout_random_state": 42,
         # Side of the box the layout is fitted into, in vis.js coordinates.
         "layout_scale": 2000.0,
+        # Keyword co-occurrence graph (export_keyword_graph.py): a keyphrase
+        # is a node when it appears in at least `keyword_graph_min_docs`
+        # documents, and a pair is an edge when it co-occurs in at least
+        # `keyword_graph_min_cooccurrence` of them.
+        "keyword_graph_min_docs": 3,
+        "keyword_graph_min_cooccurrence": 2,
     },
     # The annotation plugin (see annotation.py).  Off unless a corpus switches
     # it on, and a corpus that does must bring its own claim set: there is no
@@ -321,6 +327,13 @@ ARTIFACT_TEMPLATES: dict[str, str] = {
     "resolved_config": "corpus.resolved.json",
     # Per-year stance charts from one annotation source (export_timeline.py).
     "timeline_html": "timeline.html",
+    # Graph-exchange file for Gephi, per space (export_gephi.py): the layout
+    # artifacts' suffix pattern, nodes keyed by paper_id.
+    "gexf_semantic": "{prefix}_graph.gexf",
+    "gexf_finetuned": "{prefix}_graph_ft.gexf",
+    "gexf_lexical": "{prefix}_graph_tfidf.gexf",
+    # Keyphrase co-occurrence graph with a year slider (export_keyword_graph.py).
+    "keyword_graph_html": "keyword_graph.html",
 }
 
 # The canonical column carrying a paper's stable identifier.  It is assigned at
@@ -802,7 +815,9 @@ def _check_spaces(user: dict, cfg: CorpusConfig, where) -> None:
 _VIEWER_POSITIVE_INTS = ("year_min", "year_max", "min_shared_keywords",
                          "min_shared_refs", "layout_min_nodes",
                          "max_display_edges", "max_embedded_edges",
-                         "quadratic_max_nodes", "layout_n_neighbors")
+                         "quadratic_max_nodes", "layout_n_neighbors",
+                         "keyword_graph_min_docs",
+                         "keyword_graph_min_cooccurrence")
 _VIEWER_STEP_LISTS = ("keyword_steps", "coupling_steps")
 
 

@@ -730,6 +730,9 @@ def test_the_defaults_leave_a_small_corpus_exactly_as_it_was(tmp_path):
     ('[viewer]\nlayout_min_dist = "near"\n', "layout_min_dist"),
     ("[viewer]\nlayout_scale = 0\n", "layout_scale"),
     ('[viewer]\nkeyword_steps = "1,2,3"\n', "keyword_steps"),
+    ("[viewer]\nkeyword_graph_min_docs = 0\n", "keyword_graph_min_docs"),
+    ('[viewer]\nkeyword_graph_min_cooccurrence = "two"\n',
+     "keyword_graph_min_cooccurrence"),
 ])
 def test_a_bad_viewer_knob_is_refused_naming_the_key(tmp_path, body, key):
     (tmp_path / "corpus.toml").write_text(BASE_CONFIG + body, encoding="utf-8")

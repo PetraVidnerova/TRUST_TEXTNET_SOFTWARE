@@ -52,6 +52,9 @@ abstract = "Abstract Note"
 # `layout_semantic` / `layout_finetuned` / `layout_lexical` are the per-space
 # `paper_id,x,y` layout caches graph_layout.py writes for a corpus above
 # `[viewer].layout_min_nodes`.
+# `gexf_semantic` / `gexf_finetuned` / `gexf_lexical` are the per-space Gephi
+# files export_gephi.py writes (`{prefix}_graph.gexf`,
+# `{prefix}_graph_ft.gexf`, `{prefix}_graph_tfidf.gexf`); `keyword_graph_html` is export_keyword_graph.py's page.
 # [artifacts]
 # clusters        = "clusters-v2.csv"
 # adapter_dir     = "finnedtuned_model"
@@ -82,8 +85,10 @@ max_retries   = 6
 # and `export_paper_pages.py` (lists no column of a disabled space).  Those
 # analysis stages also prove the array against the clusters table before
 # fitting, refusing a diverged or unrecorded one, and record what produced each
-# column in `{prefix}_clusters.record.json`.  Not yet: `export_html.py`, the
-# comparison family, the keyword graph and the Gephi export.
+# column in `{prefix}_clusters.record.json`.  `export_gephi.py --space <name>`
+# refuses a disabled, unbuilt or diverged space the same way, and exports at
+# the space's `threshold` (or its kNN graph) unless `--threshold` overrides it.
+# Not yet: `export_html.py` and the comparison family.
 #
 # `strategy` says how that space's similarity graph is built, and is per space
 # because thresholds are: "threshold" keeps every pair whose cosine is at or
@@ -216,6 +221,13 @@ layout_n_neighbors  = 15
 layout_min_dist     = 0.1
 layout_random_state = 42
 layout_scale        = 2000.0
+# Keyword co-occurrence graph (export_keyword_graph.py): a keyphrase becomes a
+# node when it appears in at least `keyword_graph_min_docs` documents, and a
+# pair an edge when it co-occurs in at least `keyword_graph_min_cooccurrence`
+# of them.  A corpus where nothing passes both cuts is refused, naming them.
+# The year colours of the Gephi export use `year_min` / `year_max` above.
+keyword_graph_min_docs         = 3
+keyword_graph_min_cooccurrence = 2
 
 # Optional: the annotation plugin (annotation.py).  Off by default — with
 # `enabled = false`, or no [annotation] at all, no annotation code runs, no

@@ -4,19 +4,35 @@ Nodes  = keywords
 Edges  = number of documents sharing both keywords (co-occurrence)
 Slider = cumulative view up to selected year
 
-Output: keyword_graph.html  (standalone, embeddable via <iframe>)
+Input:  the keywords table (artifact `keywords`, from extract_keywords.py)
+Output: artifact `keyword_graph_html` (standalone, embeddable via <iframe>)
+
+A keyword is a node when it appears in at least [viewer].keyword_graph_min_docs
+documents, and a pair is an edge when it co-occurs in at least
+[viewer].keyword_graph_min_cooccurrence of them.  Nodes are laid out in sorted
+order with a seeded spring layout, so two runs write byte-identical files.
+
+Usage:
+    uv run python3 export_keyword_graph.py [--config corpus.toml]
 """
+import argparse
 import csv
 import json
-import re
+import os
 import numpy as np
 import networkx as nx
 from collections import defaultdict, Counter
 
-INPUT          = "ArtCon_keywords.csv"
-OUTPUT         = "keyword_graph.html"
-MIN_KW_FREQ    = 3   # keyword must appear in at least N documents
-MIN_EDGE_WEIGHT = 2  # keyword pair must co-occur in at least N documents
+import corpus_config
+
+CFG = corpus_config.load_or_exit()
+
+INPUT           = CFG.artifact("keywords")
+OUTPUT          = CFG.artifact("keyword_graph_html")
+# keyword must appear in at least N documents
+MIN_KW_FREQ     = int(CFG.get("viewer.keyword_graph_min_docs"))
+# keyword pair must co-occur in at least N documents
+MIN_EDGE_WEIGHT = int(CFG.get("viewer.keyword_graph_min_cooccurrence"))
 
 
 def parse_keywords(kw_str: str) -> list[str]:
@@ -34,7 +50,16 @@ def year_to_color(year: int, y_min: int, y_max: int) -> str:
 
 
 def main():
-    print("Loading data…")
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    corpus_config.add_config_argument(parser)
+    parser.parse_args()
+
+    if not os.path.exists(INPUT):
+        corpus_config.fail(f"{INPUT} not found — build the keywords table with "
+                           "extract_keywords.py")
+
+    print(f"Loading {INPUT}…")
     with open(INPUT, encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
 
@@ -72,13 +97,22 @@ def main():
 
     # Build full graph
     G = nx.Graph()
-    for kw in valid_kws:
+    # Sorted: set order varies between processes (string hashing), and node
+    # order drives the seeded spring layout.
+    for kw in sorted(valid_kws):
         G.add_node(kw, freq=kw_freq[kw])
     for (a, b), years in cooc_years.items():
         if len(years) >= MIN_EDGE_WEIGHT:
             G.add_edge(a, b, weight=len(years), years=sorted(years))
     G.remove_nodes_from(list(nx.isolates(G)))
     print(f"  Graph: {G.number_of_nodes()} nodes, {G.number_of_edges()} edges")
+    if G.number_of_edges() == 0:
+        corpus_config.fail(
+            f"no keyword graph to draw: of {len(valid_kws)} keyword(s) in at least "
+            f"{MIN_KW_FREQ} documents ([viewer].keyword_graph_min_docs), no pair "
+            f"co-occurs in at least {MIN_EDGE_WEIGHT} documents "
+            "([viewer].keyword_graph_min_cooccurrence) — lower one of them; "
+            f"nothing written to {OUTPUT}")
 
     # Layout on full graph (fixed positions for stability during time animation)
     print("Computing layout…")
@@ -144,8 +178,13 @@ def main():
 
     html = build_html(graph_data, y_min, y_max)
 
-    with open(OUTPUT, "w", encoding="utf-8") as f:
+    out_dir = os.path.dirname(OUTPUT)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    tmp = OUTPUT + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         f.write(html)
+    os.replace(tmp, OUTPUT)
     print(f"Done → {OUTPUT}")
 
 
