@@ -16,5 +16,4 @@ uv run python3 export_paper_pages.py --config artcon.toml
 
 # 5. Regenerate the graph HTML and the multi-graph comparison
 uv run python3 export_html.py --config artcon.toml
-# compare_three_graphs.py takes no --config (the compare_* family is not converted)
-uv run python3 compare_three_graphs.py
+uv run python3 compare_three_graphs.py --config artcon.toml

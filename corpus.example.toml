@@ -88,7 +88,16 @@ max_retries   = 6
 # column in `{prefix}_clusters.record.json`.  `export_gephi.py --space <name>`
 # refuses a disabled, unbuilt or diverged space the same way, and exports at
 # the space's `threshold` (or its kNN graph) unless `--threshold` overrides it.
-# Not yet: `export_html.py` and the comparison family.
+# The multi-space comparisons (`compare_three_graphs.py`,
+# `compare_fixed_density.py`, `compare_knn.py`, `threshold_sweep.py`, via
+# `comparison.py`) prove every array and the coupling matrix against the index,
+# refusing a diverged or unrecorded one; a disabled or unbuilt space (or an
+# unbuilt coupling matrix) drops its column with the reason printed and written
+# into the txt/tex.  `compare_three_graphs.py` cuts each space at its own
+# `threshold` unless `--sim-threshold` (semantic, fine-tuned) or
+# `--tfidf-threshold` (lexical) overrides it, and every output names the space
+# each column is scored in (the coupling graph in the semantic space).
+# Not yet: `export_html.py` and the seven pairwise compare_* / plot_* scripts.
 #
 # `strategy` says how that space's similarity graph is built, and is per space
 # because thresholds are: "threshold" keeps every pair whose cosine is at or
