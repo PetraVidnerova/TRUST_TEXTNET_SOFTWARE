@@ -498,10 +498,10 @@ def test_integer_space_knobs_are_numbers_too(workdir):
     assert cfg.get("spaces.lexical.viewer_steps") == [0, 0.1, 1]
 
 
-# ── regenerate.sh stops at the first failing stage ───────────────────────────
+# ── regenerate_artcon.sh stops at the first failing stage ────────────────────
 
-def test_regenerate_sh_stops_on_the_first_failure():
-    lines = (REPO_ROOT / "regenerate.sh").read_text(encoding="utf-8").splitlines()
+def test_regenerate_artcon_sh_stops_on_the_first_failure():
+    lines = (REPO_ROOT / "regenerate_artcon.sh").read_text(encoding="utf-8").splitlines()
     assert lines[0] == "#!/usr/bin/env bash"
     code = [line.strip() for line in lines[1:]
             if line.strip() and not line.strip().startswith("#")]

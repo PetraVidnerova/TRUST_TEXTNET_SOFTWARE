@@ -59,10 +59,10 @@ INDEX_FIELDS = ["row_index", ID_COLUMN,
 
 # Columns compared when deciding whether two tables describe the same papers in
 # the same order, for tables that carry no identifier yet.  Title and DOI alone
-# are not unique in a real bibliography — ARTCON has three rows sharing one
-# short generic title with no DOI, and two more sharing a title — so
-# authors and year join the key.  Even then it can be ambiguous, which is why
-# :func:`compare_rows` refuses rather than guessing when it is.
+# are not unique in a real bibliography — the reference corpus has three rows
+# sharing one short generic title with no DOI, and two more sharing a title —
+# so authors and year join the key.  Even then it can be ambiguous, which is
+# why :func:`compare_rows` refuses rather than guessing when it is.
 VERIFY_COLUMNS = ("authors", "year", "title", "doi")
 
 # How many offending rows a refusal lists before summarising the rest.
@@ -412,7 +412,7 @@ def index_authority(cfg) -> tuple[str, str] | None:
     The first space in :data:`INDEX_AUTHORITIES` that is enabled and built —
     its array and its index both on disk.  Failing that, the index of the
     first enabled space that has one without its array (``--index-only``): it
-    is still a projection of the corpus table.  ARTCON, with every space
+    is still a projection of the corpus table.  A corpus with every space
     built, resolves to the semantic index exactly as before.
     """
     enabled = [(space, array_key, index_key)

@@ -25,10 +25,10 @@ Three things live here, shared by ``cluster_papers.py``, ``topic_model.py`` and
 
 Record shape::
 
-    {"format": 1, "table": "ArtCon_clusters.csv", "columns": {
+    {"format": 1, "table": "{prefix}_clusters.csv", "columns": {
       "cluster_louvain_tfidf": {"space": "lexical", "method": "louvain",
         "params": {"strategy": "threshold", "threshold": 0.1, "seed": 42},
-        "input": "tfidf_embeddings.npy", "input_sha256": "…",
+        "input": "{prefix}_lexical_embeddings.npy", "input_sha256": "…",
         "written_by": "cluster_papers.py", "written_at": "…"}}}
 
 Topic entries add ``"labels"``: the label file written beside the column.

@@ -49,7 +49,8 @@ abstract = "Abstract Note"
 # prefix-namespaced and the per-space ones are named after their space:
 # `{prefix}_semantic_embeddings.npy`, `{prefix}_semantic_index.csv`,
 # `{prefix}_semantic_embeddings.record.json` (likewise `lexical`, `finetuned`),
-# `{prefix}_topic_labels_{space}.json`.  artcon.toml pins ARTCON's older names.
+# `{prefix}_topic_labels_{space}.json`.  A corpus with older names pins them
+# here.
 # `adapter_dir` is the LoRA adapter `embed_specter2.py --finetuned` reads;
 # `adapter_out_dir` is where `finetune_specter2.py` writes a new one. They are
 # separate on purpose, so training never overwrites the adapter in use — point
@@ -59,7 +60,8 @@ abstract = "Abstract Note"
 # `[viewer].layout_min_nodes`.
 # `gexf_semantic` / `gexf_finetuned` / `gexf_lexical` are the per-space Gephi
 # files export_gephi.py writes (`{prefix}_graph.gexf`,
-# `{prefix}_graph_ft.gexf`, `{prefix}_graph_tfidf.gexf`); `keyword_graph_html` is export_keyword_graph.py's page.
+# `{prefix}_graph_ft.gexf`, `{prefix}_graph_tfidf.gexf`); `keyword_graph_html`
+# is export_keyword_graph.py's page.
 # [artifacts]
 # clusters        = "clusters-v2.csv"
 # adapter_dir     = "Cognition_adapter_run1"    # default {prefix}_adapter
@@ -101,8 +103,10 @@ max_retries   = 6
 # into the txt/tex.  `compare_three_graphs.py` cuts each space at its own
 # `threshold` unless `--sim-threshold` (semantic, fine-tuned) or
 # `--tfidf-threshold` (lexical) overrides it, and every output names the space
-# each column is scored in (the coupling graph in the semantic space).
-# Not yet: `export_html.py` and the seven pairwise compare_* / plot_* scripts.
+# each column is scored in (the coupling graph in the semantic space).  The
+# seven pairwise comparisons (`--spaces A B`) refuse a disabled, unbuilt or
+# diverged member instead of dropping it.  `export_html.py` omits a disabled,
+# unbuilt or diverged space's mode from the page, with the reason printed.
 #
 # `strategy` says how that space's similarity graph is built, and is per space
 # because thresholds are: "threshold" keeps every pair whose cosine is at or
@@ -195,11 +199,11 @@ min_df                   = 2
 nr_topics                = "auto"
 random_state             = 42
 
-# The exported graph page.  Every gate below defaults above ARTCON's 704
-# papers, so a small corpus keeps today's behaviour exactly: no coordinates are
-# shipped, vis.js lays the graph out in the browser as it always has, and no
-# pool is truncated.  They exist for the corpus a browser could not otherwise
-# open — one self-contained file at every size, and no server at any size.
+# The exported graph page.  Every gate below defaults well above a corpus of a
+# few hundred papers, so a small corpus ships no coordinates — vis.js lays the
+# graph out in the browser — and no pool is truncated.  They exist for the
+# corpus a browser could not otherwise open — one self-contained file at every
+# size, and no server at any size.
 [viewer]
 # The year-colour range of the viewer and the Gephi export.  Unset (the
 # default), it is the corpus's own min / max `year`, blanks ignored.
@@ -277,8 +281,8 @@ nli_label = "NLI"
 #   {"paper_id": "2EEBVZXA", "claim": "open_access_helps", "stance": "opposes", "reason": "…"}
 # `stance` is supports / opposes / neutral; `reason` is optional.  Records
 # naming an unknown paper or claim are counted and skipped; malformed lines are
-# reported by number.  Files in other shapes need a corpus-local adapter (see
-# artcon_annotations.py for ARTCON's).  `name` must be unique and not "nli".
+# reported by number.  Files in other shapes need a corpus-local adapter that
+# converts them to this schema.  `name` must be unique and not "nli".
 # [[annotation.sources]]
 # name  = "reviewer"
 # label = "Second reader"

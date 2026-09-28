@@ -992,7 +992,7 @@ def main():
 
     # No edges here either: the page draws its own first view from the compact
     # pools below.  pyvis's DataSet was a second copy of an edge list nothing
-    # ever read — 9.1 MB of ARTCON's 16.7 MB file.
+    # ever read — 9.1 MB of the reference corpus's 16.7 MB file.
 
     print(f"Graph: {n_nodes} nodes, {len(sim_edges)} sim edges, "
           f"{len(kw_edges)} keyword edges, {len(cp_edges)} coupling edges")

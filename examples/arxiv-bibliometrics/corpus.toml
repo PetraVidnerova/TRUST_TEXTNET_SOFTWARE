@@ -1,0 +1,61 @@
+# Example corpus: 200 arXiv papers on citation analysis.
+#
+# The records come from arXiv's Digital Libraries category (cs.DL), harvested
+# on 2026-09-28 by fetch_arxiv.py beside this file (its docstring records the
+# arguments; a rerun may select different papers) and committed as
+# `export.csv`, a Zotero-shaped CSV export whose `Key` column holds each
+# paper's arXiv identifier.  arXiv's metadata is CC0.
+#
+# The README's "Quickstart" section runs the offline core path on it — CPU, no
+# network, no credentials — writing everything under `output/` next to this
+# file (gitignored).  Every key not set here takes the default documented in
+# corpus.example.toml.
+
+[corpus]
+name = "Bibliometrics"
+output_dir = "output"
+
+[source]
+kind = "zotero"
+path = "export.csv"
+
+[source.fields]
+key      = "Key"
+authors  = "Author"
+year     = "Publication Year"
+title    = "Title"
+journal  = "Publication Title"
+volume   = "Volume"
+issue    = "Issue"
+pages    = "Pages"
+doi      = "DOI"
+url      = "Url"
+abstract = "Abstract Note"
+
+# Only the lexical (TF-IDF) space: it needs no model download and no GPU.  To
+# add the semantic space, set `enabled = true` here and run embed_specter2.py
+# (it downloads SPECTER2 once, then works offline); the fine-tuned space also
+# needs coupling from OpenAlex and a GPU for training.
+[spaces.semantic]
+enabled = false
+
+[spaces.finetuned]
+enabled = false
+
+[spaces.lexical]
+threshold = 0.10
+
+# The defaults are sized for corpora of several hundred papers and more
+# (HDBSCAN's minimum cluster size of 30 would leave 200 papers mostly noise);
+# these fit this corpus's N.
+[clustering]
+umap_n_components           = 5
+umap_n_neighbors_lexical    = 10
+umap_n_neighbors_embeddings = 10
+umap_n_neighbors_keywords   = 10
+hdbscan_min_cluster_size    = 8
+
+[topics]
+umap_n_components        = 5
+umap_n_neighbors         = 10
+hdbscan_min_cluster_size = 6

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ARTCON – Artificial Consciousness Literature</title>
+    <title>Corpus Network</title>
     <style>
         *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
 
@@ -98,41 +98,6 @@
             display: block;
         }
 
-        /* ── Clustering methods legend ── */
-        .methods-bar {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 8px;
-            padding: 10px 3rem;
-            background: #0c0e18;
-            border-bottom: 1px solid #1e2030;
-            font-size: 0.78rem;
-            color: #a0a0d0;
-        }
-
-        .methods-bar .label {
-            color: #8080b8;
-            font-size: 0.72rem;
-            text-transform: uppercase;
-            letter-spacing: 0.07em;
-            margin-right: 4px;
-        }
-
-        .method-tag {
-            padding: 2px 10px;
-            border-radius: 10px;
-            background: #161828;
-            border: 1px solid #2a2a3a;
-            color: #a8a8d8;
-            font-size: 0.75rem;
-        }
-
-        .method-tag.ft {
-            border-color: #4a4a8a;
-            color: #b8b8f0;
-        }
-
         /* ── Methods explainer ── */
         .methods-doc {
             padding: 1.6rem 3rem 2rem;
@@ -184,41 +149,57 @@
             line-height: 1.55;
             color: #c8c8e0;
         }
+
+        /* ── Links to the other exports ── */
+        .links {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-top: 1rem;
+        }
+
+        .links a {
+            padding: 5px 14px;
+            border-radius: 12px;
+            background: #161828;
+            border: 1px solid #3a3a6a;
+            color: #c8c8f8;
+            font-size: 0.82rem;
+            text-decoration: none;
+        }
+
+        .links a:hover { border-color: #6060c0; color: #ffffff; }
+
+        code {
+            font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
+            font-size: 0.85em;
+            color: #d0d0f0;
+        }
     </style>
 </head>
 <body>
 
     <header>
-        <h1>ARTCON – Artificial Consciousness Literature</h1>
+        <h1>Corpus Network</h1>
         <p>
-            Interactive exploration of ~696 academic papers on artificial consciousness.
-            Papers are represented as nodes in a semantic similarity graph using
-            SPECTER2 embeddings (original and bibliographic-coupling fine-tuned).
-            Switch between similarity and keyword edges, apply clustering, highlight
-            thesis stances, and open individual paper pages for full details.
+            Interactive exploration of a collection of scholarly papers. Each paper
+            is a node; edges link papers by the similarity of their abstracts, by
+            shared keyphrases, or by shared references. Switch between representation
+            spaces and edge types, colour the graph by year, cluster or topic, and
+            open any paper's detail page.
         </p>
+        <div class="links">
+            <a href="graph.html">Similarity graph (full page)</a>
+            <a href="keyword_graph.html">Keyphrase co-occurrence graph (after export_keyword_graph.py)</a>
+        </div>
     </header>
 
     <div class="features">
-        <div class="feature"><span class="icon">⬡</span> 696 papers · 1987–2025</div>
-        <div class="feature"><span class="icon">⇌</span> Similarity edges (cosine, SPECTER2) · Keyword co-occurrence edges</div>
-        <div class="feature"><span class="icon">◑</span> Original &amp; fine-tuned embeddings</div>
-        <div class="feature"><span class="icon">◐</span> 5 thesis stance dimensions</div>
+        <div class="feature"><span class="icon">⇌</span> Similarity, keyphrase and coupling edges</div>
+        <div class="feature"><span class="icon">◑</span> Semantic, lexical and fine-tuned spaces</div>
+        <div class="feature"><span class="icon">◐</span> Clusters and topics per space</div>
         <div class="feature"><span class="icon">↗</span> Click node → paper detail panel</div>
-        <div class="feature"><span class="icon">⏸</span> Static layout · recalculates on graph change</div>
-    </div>
-
-    <div class="methods-bar">
-        <span class="label">Clustering methods</span>
-        <span class="method-tag">HDBSCAN / embeddings</span>
-        <span class="method-tag">HDBSCAN / keywords</span>
-        <span class="method-tag">HDBSCAN / stance</span>
-        <span class="method-tag">Louvain / embeddings</span>
-        <span class="method-tag">Louvain / keywords</span>
-        <span class="method-tag">BERTopic</span>
-        <span class="method-tag ft">HDBSCAN / emb. fine-tuned</span>
-        <span class="method-tag ft">Louvain / emb. fine-tuned</span>
-        <span class="method-tag ft">BERTopic fine-tuned</span>
+        <div class="feature"><span class="icon">⏸</span> Static files · no server</div>
     </div>
 
     <div class="methods-doc">
@@ -226,52 +207,36 @@
         <div class="group-title">Paper representations</div>
         <div class="method-grid">
             <div class="method-card">
-                <h4>SPECTER2 embeddings <span class="tech">768-dim transformer vectors</span></h4>
+                <h4>Semantic space <span class="tech">SPECTER2 embeddings</span></h4>
                 <p>
                     Each paper's title and abstract are encoded with SPECTER2, a
                     scientific-document transformer, into a 768-dimensional vector.
-                    Papers with similar content land close together in this space —
-                    this is the primary representation behind the graph layout and
-                    most clusterings.
+                    Papers with similar content land close together in this space.
                 </p>
             </div>
             <div class="method-card ft">
-                <h4>Fine-tuned SPECTER2 <span class="tech">coupling-adapted embeddings</span></h4>
+                <h4>Fine-tuned space <span class="tech">coupling-adapted embeddings</span></h4>
                 <p>
                     A LoRA adapter re-trains SPECTER2 using bibliographic coupling
-                    (how many references two papers share) as a supervision signal.
-                    The resulting embeddings pull together papers that cite the same
-                    literature, blending textual and citation-based similarity.
+                    (how many references two papers share) as a supervision signal,
+                    pulling together papers that cite the same literature.
                 </p>
             </div>
             <div class="method-card">
-                <h4>TF-IDF vectors <span class="tech">lexical baseline</span></h4>
+                <h4>Lexical space <span class="tech">TF-IDF vectors</span></h4>
                 <p>
-                    A classic bag-of-words representation weighting terms by how
-                    distinctive they are to a paper. Purely lexical (shared wording
-                    rather than meaning), it serves as a baseline against the neural
-                    embeddings. Its cosine similarities are far smaller, so it uses a
-                    much lower edge threshold.
+                    A bag-of-words representation weighting terms by how distinctive
+                    they are to a paper: shared wording rather than meaning. It needs
+                    no model, and its cosine similarities are far smaller, so it uses
+                    a much lower edge threshold.
                 </p>
             </div>
             <div class="method-card">
-                <h4>Keyphrases <span class="tech">KBIR token classification</span></h4>
+                <h4>Keyphrases <span class="tech">token classification</span></h4>
                 <p>
-                    A keyphrase-extraction model (KBIR, trained on scientific
-                    abstracts) pulls the salient terms from each abstract. These power
-                    the keyword co-occurrence graph and a keyword-based clustering.
-                </p>
-            </div>
-            <div class="method-card">
-                <h4>Thesis stance vectors <span class="tech">5-dim zero-shot NLI</span></h4>
-                <p>
-                    Each abstract is scored against five philosophical thesis pairs
-                    (current possibility, future possibility, functionalism,
-                    computational functionalism, and the necessity of biology) with a
-                    zero-shot NLI model. For each thesis the paper is labelled
-                    <em>supports</em>, <em>opposes</em>, or <em>neutral</em> with a
-                    confidence — yielding a 5-dimensional stance profile used for node
-                    colouring and the timeline below.
+                    A keyphrase-extraction model pulls the salient terms from each
+                    abstract. These power the keyword edges, a keyword-based
+                    clustering and the keyphrase co-occurrence graph.
                 </p>
             </div>
         </div>
@@ -279,27 +244,25 @@
         <div class="group-title">Graph edges</div>
         <div class="method-grid">
             <div class="method-card">
-                <h4>Similarity edges <span class="tech">cosine on SPECTER2</span></h4>
+                <h4>Similarity edges <span class="tech">cosine, per space</span></h4>
                 <p>
-                    Two papers are linked when the cosine similarity of their
-                    (original or fine-tuned) embeddings exceeds a threshold. These
-                    semantic edges define the default graph and drive its layout.
+                    Two papers are linked when the cosine similarity of their vectors
+                    in the chosen space reaches a threshold, or when each is among the
+                    other's nearest neighbours.
                 </p>
             </div>
             <div class="method-card">
                 <h4>Keyword edges <span class="tech">shared keyphrases</span></h4>
                 <p>
                     Two papers are linked when they share at least a chosen number of
-                    extracted keyphrases. This produces a lexical, topic-driven graph
-                    that is independent of the embedding space.
+                    extracted keyphrases.
                 </p>
             </div>
             <div class="method-card">
                 <h4>Coupling edges <span class="tech">shared references</span></h4>
                 <p>
                     Bibliographic-coupling edges link papers by the number of
-                    references they cite in common (from OpenAlex). Strong coupling
-                    indicates papers drawing on the same intellectual sources.
+                    references they cite in common (from OpenAlex).
                 </p>
             </div>
         </div>
@@ -309,45 +272,42 @@
             <div class="method-card">
                 <h4>UMAP + HDBSCAN <span class="tech">density clustering</span></h4>
                 <p>
-                    Vectors are reduced with UMAP and then clustered with HDBSCAN,
-                    which finds dense groups and leaves outliers as noise (no fixed
-                    cluster count). Run separately over embeddings, keywords, and
-                    stance vectors.
+                    Vectors are reduced with UMAP and clustered with HDBSCAN, which
+                    finds dense groups and leaves outliers as noise.
                 </p>
             </div>
             <div class="method-card">
                 <h4>Louvain communities <span class="tech">graph partitioning</span></h4>
                 <p>
-                    Community detection run directly on the similarity graph. It
-                    maximises modularity and assigns every paper to a community (no
-                    noise label), so clusters reflect the graph's link structure
-                    rather than the raw vector space.
+                    Community detection on the similarity graph itself: every paper
+                    joins a community, so clusters follow the graph's link structure.
                 </p>
             </div>
             <div class="method-card">
                 <h4>BERTopic <span class="tech">embeddings + c-TF-IDF</span></h4>
                 <p>
-                    Clusters the embeddings (UMAP → HDBSCAN internally) and then
-                    derives a human-readable label per topic with c-TF-IDF over the
-                    abstracts, naming each cluster by its most distinctive terms.
+                    Clusters the vectors and names each cluster by its most
+                    distinctive terms.
                 </p>
             </div>
         </div>
 
         <p style="font-size:0.78rem; color:#a0a0c8; margin-top:1.4rem; line-height:1.55;">
-            Tags marked <span class="method-tag ft" style="font-size:0.72rem;">fine-tuned</span>
-            above use the coupling-adapted embeddings instead of the original SPECTER2 vectors.
-            Use the controls inside the graph to switch representation, edge type, and clustering.
+            Only the spaces, edges and methods a corpus was built with appear in the
+            graph; the rest are listed there with the reason they are missing.
+            This page expects <code>graph.html</code> beside it, in the corpus's output
+            directory. The keyphrase co-occurrence graph exists only once
+            <code>extract_keywords.py</code> and <code>export_keyword_graph.py</code> have run.
         </p>
 
     </div>
 
     <div class="section-header">
-        Semantic graph <span class="count">graph.html</span>
+        Similarity graph <span class="count">graph.html</span>
     </div>
 
     <div class="graph-container">
-        <iframe src="graph.html" title="Document similarity graph"></iframe>
+        <iframe src="graph.html" title="Paper similarity graph"></iframe>
     </div>
 
 </body>

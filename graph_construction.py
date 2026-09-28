@@ -3,21 +3,22 @@ Similarity-graph construction that holds at ten thousand papers.
 
 Every similarity graph in the core path used to be built the same way: take the
 dense N x N cosine matrix, take its upper triangle, keep the pairs above a
-threshold.  At ARTCON's 704 papers that is invisible; at 10,000 the matrix
-alone is 400 MB in float32, and the two int64 ``triu_indices`` arrays and the
-similarity vector cut from them are another 1.2 GB.  There was also no way to
-ask for a bounded number of edges at all.
+threshold.  At the reference corpus's 704 papers that is invisible; at 10,000
+the matrix alone is 400 MB in float32, and the two int64 ``triu_indices``
+arrays and the similarity vector cut from them are another 1.2 GB.  There was
+also no way to ask for a bounded number of edges at all.
 
 This module replaces that with one row-blocked pass per strategy, so the
 similarity scratch is ``min(block, N) x N`` floats rather than ``N x N``.  Note
 the ``min``: with the default ``block`` of 1024 a corpus smaller than that —
-ARTCON's 704 papers, for one — is still one block, and the full product is
-still computed in a single matmul.  Blocking is what makes the *large* corpus
-fit; it changes nothing at ARTCON's size.
+the 704-paper reference corpus, for one — is still one block, and the full
+product is still computed in a single matmul.  Blocking is what makes the
+*large* corpus fit; it changes nothing at that size.
 
 * :func:`threshold_edges` — every pair at or above a threshold.  A threshold
-  graph is dense in *edges* by nature (ARTCON's semantic graph is already 40%
-  dense at its viewer minimum), so this bounds the *scratch*, not the result.
+  graph is dense in *edges* by nature (the reference corpus's semantic graph is
+  already 40% dense at its viewer minimum), so this bounds the *scratch*, not
+  the result.
   Scratch is the float32 block plus a boolean mask of the same shape: measured
   ~52 MB at N = 10,000 with ``block = 1024``.
 * :func:`knn_edges` — each row's ``k`` most similar rows, symmetrised by union
@@ -128,8 +129,9 @@ def iter_threshold_edges(embeddings, threshold, block: int = DEFAULT_BLOCK):
     row, so the similarity scratch is ``min(block, N) x N`` rather than the
     dense matrix and its two N x N index arrays.  (When ``block >= N`` that
     minimum *is* N, and the whole product is computed at once — as it is for
-    ARTCON at the default block.)  Pairs come out in the same order the dense
-    upper triangle gave them: ``i`` ascending, then ``j``.
+    the 704-paper reference corpus at the default block.)  Pairs come out in
+    the same order the dense upper triangle gave them: ``i`` ascending, then
+    ``j``.
 
     Not a generator itself: ``block`` is checked here, at the call, so a bad
     one is refused before any work rather than at the first ``next()``.

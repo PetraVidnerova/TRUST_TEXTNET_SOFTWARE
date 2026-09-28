@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# ARTCON-local: the reference corpus's tail-end rerun, after
+# finetune_specter2.py has produced a new adapter (see artcon.toml).  Re-clusters
+# with the fine-tuned vectors, rebuilds the lexical space, re-topics, and
+# regenerates the paper pages, graph.html and the multi-space comparison.
+#
 # Stop at the first stage that fails: a later stage must never run on the
 # outputs of one that was refused.
 set -euo pipefail

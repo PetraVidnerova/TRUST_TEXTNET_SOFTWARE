@@ -2,9 +2,9 @@
 Pre-computed 2-D node positions for the interactive graph.
 
 The viewer lays its graph out in the browser: vis.js is handed nodes and edges
-and runs a force simulation until it settles.  At ARTCON's 704 papers that is a
-second or two.  At ten thousand it is not a wait, it is a page that never
-becomes interactive — which is the half of CAP-9 a smaller file does not fix.
+and runs a force simulation until it settles.  At the reference corpus's 704
+papers that is a second or two.  At ten thousand it is not a wait, it is a page
+that never becomes interactive — which a smaller file alone does not fix.
 
 So above a size gate the layout is computed here, once, and shipped with the
 page.  The recipe is ``export_gephi.py``'s, unchanged: UMAP to two components
