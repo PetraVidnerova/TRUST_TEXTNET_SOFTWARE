@@ -1,14 +1,23 @@
 """
-Compare global structural properties of the original vs. fine-tuned
-similarity graph built from SPECTER2 embeddings.
+Compare global structural properties of the similarity graphs of two
+representation spaces, A and B (--spaces A B; default: semantic finetuned,
+i.e. SPECTER2 vs. its coupling-fine-tuned variant).
 
 Both graphs share the same node set (one node per paper). Edges are
-cosine similarities between embeddings; edges below --threshold are dropped.
+cosine similarities between embeddings; each graph keeps the pairs at or above
+its own space's [spaces.<name>].threshold (--threshold overrides the semantic
+and fine-tuned cut, --tfidf-threshold the lexical one; the TF-IDF scale is
+never mixed with SPECTER2's).
+
+The pair comes from comparison.load_pair: both arrays proven against the
+index's paper_ids.  A member that is disabled, unbuilt, diverged or unrecorded
+is refused non-zero before any graph is built.  The table's columns are the two
+spaces' labels, and its scored_in row names each side's space.
 
 Usage:
-    uv run python3 compare_graphs.py                 # default threshold 0.8
-    uv run python3 compare_graphs.py --threshold 0.75
-    uv run python3 compare_graphs.py --threshold 0.8 --csv out.csv
+    uv run python3 compare_graphs.py                 # configured thresholds
+    uv run python3 compare_graphs.py --threshold 0.8
+    uv run python3 compare_graphs.py --spaces semantic lexical --csv out.csv
 """
 import argparse
 import numpy as np
@@ -18,8 +27,8 @@ from scipy.stats import pearsonr, spearmanr
 from scipy.sparse.linalg import eigsh
 from sklearn.metrics.pairwise import cosine_similarity
 
-EMBEDDINGS_FILE    = "specter2_embeddings.npy"
-EMBEDDINGS_FT_FILE = "specter2finetuned_embeddings.npy"
+import comparison
+import corpus_config
 
 
 def build_graph(embeddings: np.ndarray, threshold: float) -> tuple[nx.Graph, np.ndarray]:
@@ -138,42 +147,59 @@ def cross_graph_edge_correlation(sims_a: np.ndarray, sims_b: np.ndarray) -> dict
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--threshold", type=float, default=0.8,
-                    help="Minimum cosine similarity for an edge (default 0.8)")
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    corpus_config.add_config_argument(ap)
+    comparison.add_pair_argument(ap)
+    ap.add_argument("--threshold", type=float, default=None,
+                    help="minimum cosine similarity for an edge in a semantic or "
+                         "fine-tuned graph (default: [spaces.<name>].threshold)")
+    ap.add_argument("--tfidf-threshold", type=float, default=None,
+                    help="minimum cosine similarity for an edge in the lexical "
+                         "graph (default: [spaces.lexical].threshold)")
     ap.add_argument("--csv", type=str, default=None,
                     help="Optional path to write the comparison table as CSV")
     args = ap.parse_args()
+    a, b = comparison.parse_pair(ap, args)
+    cfg = corpus_config.load_or_exit()
 
-    print(f"Loading embeddings…")
-    emb_orig = np.load(EMBEDDINGS_FILE).astype(np.float32)
-    emb_ft   = np.load(EMBEDDINGS_FT_FILE).astype(np.float32)
-    assert emb_orig.shape[0] == emb_ft.shape[0], "node count mismatch"
+    print(f"Loading {comparison.pair_title(a, b)}…")
+    loaded = comparison.load_pair(cfg, a, b)
+    emb = {s: loaded.spaces[s] for s in (a, b)}
+    thr = {s: comparison.pair_threshold(cfg, s, args.threshold, args.tfidf_threshold)
+           for s in (a, b)}
 
-    print(f"Building graphs at threshold {args.threshold}…")
-    G_orig, sims_orig = build_graph(emb_orig, args.threshold)
-    G_ft,   sims_ft   = build_graph(emb_ft,   args.threshold)
+    graphs, sims = {}, {}
+    for s in (a, b):
+        print(f"Building the {comparison.label(s)} ({s}) graph at threshold {thr[s]}…")
+        graphs[s], sims[s] = build_graph(emb[s], thr[s])
 
     print("Computing global properties (this can take a minute)…")
-    s_orig = describe(G_orig, sims_orig, args.threshold, "original")
-    s_ft   = describe(G_ft,   sims_ft,   args.threshold, "fine-tuned")
+    rows = []
+    for s in (a, b):
+        stats = describe(graphs[s], sims[s], thr[s], comparison.label(s))
+        stats["scored_in"] = s
+        rows.append(stats)
 
-    df = pd.DataFrame([s_orig, s_ft]).set_index("graph").T
-    df["delta (ft - orig)"] = pd.to_numeric(df["fine-tuned"], errors="coerce") \
-                            - pd.to_numeric(df["original"],  errors="coerce")
+    la, lb = comparison.label(a), comparison.label(b)
+    delta = f"delta ({lb} - {la})"
+    df = pd.DataFrame(rows).set_index("graph").T
+    df[delta] = pd.to_numeric(df[lb], errors="coerce") \
+              - pd.to_numeric(df[la], errors="coerce")
 
     pd.set_option("display.float_format", lambda x: f"{x:.4f}")
     pd.set_option("display.max_rows", None)
-    print("\n=== Global structural properties ===")
+    print(f"\n=== Global structural properties: {comparison.pair_title(a, b)} ===")
     print(df)
 
-    print("\n=== Cross-graph edge-weight comparison (over all pairs) ===")
-    cross = cross_graph_edge_correlation(sims_orig, sims_ft)
+    print(f"\n=== Cross-graph edge-weight comparison over all pairs "
+          f"({la} → {lb}) ===")
+    cross = cross_graph_edge_correlation(sims[a], sims[b])
     for k, v in cross.items():
         print(f"  {k:28s} {v:.4f}")
 
     if args.csv:
-        df.to_csv(args.csv)
+        df.to_csv(comparison.ensure_parent(args.csv))
         print(f"\nWrote {args.csv}")
 
 

@@ -1,6 +1,6 @@
 """
 Sweep the cosine-similarity threshold and plot average shortest path length
-vs threshold for the original and fine-tuned SPECTER2 similarity graphs.
+vs threshold for the similarity graphs of two representation spaces.
 
 Path length is computed on the largest connected component (LCC), using
 edge distance = 1 - weight (so more-similar papers are "closer").
@@ -8,10 +8,21 @@ edge distance = 1 - weight (so more-similar papers are "closer").
 Because the LCC shrinks as the threshold rises, we also plot the LCC
 fraction on a second axis so you can see when the graph falls apart.
 
+The two spaces are A and B (--spaces A B; default: semantic finetuned, i.e.
+SPECTER2 vs. its coupling-fine-tuned variant), both arrays proven against the
+index's paper_ids by comparison.load_pair; a member that is disabled, unbuilt,
+diverged or unrecorded is refused non-zero before anything is computed.  Each
+space sweeps its own range — --min/--max for semantic and fine-tuned,
+--tfidf-min/--tfidf-max (default 0.02–0.30) for lexical — as
+np.linspace(min, max, steps).  When the two ranges differ, B's curve is drawn
+at A's x positions and B's thresholds go on a top x-axis.  Columns carry each
+space's name; default outputs go under [corpus].output_dir.
+
 Usage:
     uv run python3 plot_path_length_vs_threshold.py
     uv run python3 plot_path_length_vs_threshold.py --min 0.6 --max 0.95 --steps 20
     uv run python3 plot_path_length_vs_threshold.py --unweighted
+    uv run python3 plot_path_length_vs_threshold.py --spaces semantic lexical
 """
 import argparse
 import numpy as np
@@ -20,8 +31,8 @@ import networkx as nx
 from sklearn.metrics.pairwise import cosine_similarity
 from tqdm import tqdm
 
-EMBEDDINGS_FILE    = "specter2_embeddings.npy"
-EMBEDDINGS_FT_FILE = "specter2finetuned_embeddings.npy"
+import comparison
+import corpus_config
 
 
 def upper_tri(embeddings: np.ndarray):
@@ -68,43 +79,61 @@ def sweep(iu, ju, sims, thresholds, n_nodes, weighted, label):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    corpus_config.add_config_argument(ap)
+    comparison.add_pair_argument(ap)
     ap.add_argument("--min", type=float, default=0.6)
     ap.add_argument("--max", type=float, default=0.95)
+    ap.add_argument("--tfidf-min", type=float, default=comparison.TFIDF_SWEEP[0],
+                    help="lower end of the lexical (TF-IDF) sweep; --min/--max sweep "
+                         "the semantic and fine-tuned spaces")
+    ap.add_argument("--tfidf-max", type=float, default=comparison.TFIDF_SWEEP[1],
+                    help="upper end of the lexical (TF-IDF) sweep")
     ap.add_argument("--steps", type=int, default=20)
     ap.add_argument("--unweighted", action="store_true",
                     help="use hop count instead of 1-weight as edge distance")
-    ap.add_argument("--out", type=str, default="path_length_vs_threshold.png")
+    ap.add_argument("--out", type=str, default=None,
+                    help="default: path_length_vs_threshold.png under [corpus].output_dir")
     args = ap.parse_args()
 
     weighted = not args.unweighted
+    a, b = comparison.parse_pair(ap, args)
+    cfg = corpus_config.load_or_exit()
 
-    print("Loading embeddings…")
-    emb_orig = np.load(EMBEDDINGS_FILE).astype(np.float32)
-    emb_ft   = np.load(EMBEDDINGS_FT_FILE).astype(np.float32)
-    assert emb_orig.shape[0] == emb_ft.shape[0], "node count mismatch"
-    n = emb_orig.shape[0]
+    print(f"Loading {comparison.pair_title(a, b)}…")
+    loaded = comparison.load_pair(cfg, a, b)
+    n = loaded.n
+    ranges = {s: comparison.sweep_range(s, (args.min, args.max),
+                                        (args.tfidf_min, args.tfidf_max))
+              for s in (a, b)}
+    thresholds = {s: np.linspace(*ranges[s], args.steps) for s in (a, b)}
+    differ = ranges[a] != ranges[b]
 
     print("Computing similarities…")
-    iu_o, ju_o, s_o = upper_tri(emb_orig)
-    iu_f, ju_f, s_f = upper_tri(emb_ft)
+    apl, lcc = {}, {}
+    for s in (a, b):
+        iu, ju, sims = upper_tri(loaded.spaces[s])
+        apl[s], lcc[s] = sweep(iu, ju, sims, thresholds[s], n, weighted,
+                               comparison.label(s))
 
-    thresholds = np.linspace(args.min, args.max, args.steps)
-    apl_o, lcc_o = sweep(iu_o, ju_o, s_o, thresholds, n, weighted, "original")
-    apl_f, lcc_f = sweep(iu_f, ju_f, s_f, thresholds, n, weighted, "fine-tuned")
-
+    # B is drawn at A's x positions; a top axis gives B's own thresholds.
+    x = thresholds[a]
     fig, ax1 = plt.subplots(figsize=(8, 5))
-    ax1.plot(thresholds, apl_o, "-o", label="original (APL)",   color="#1f77b4", markersize=4)
-    ax1.plot(thresholds, apl_f, "-o", label="fine-tuned (APL)", color="#d62728", markersize=4)
-    ax1.set_xlabel("cosine-similarity threshold")
+    for s in (a, b):
+        ax1.plot(x, apl[s], "-o", label=f"{comparison.label(s)} ({s}) (APL)",
+                 color=comparison.COLORS[s], markersize=4)
+    ax1.set_xlabel(comparison.sweep_xlabel(a, differ))
+    comparison.top_threshold_axis(ax1, ranges[a], ranges[b], b)
     ylabel = "avg shortest path length  (weighted, dist = 1 - sim)" if weighted \
              else "avg shortest path length  (hops)"
     ax1.set_ylabel(ylabel)
     ax1.grid(True, alpha=0.3)
 
     ax2 = ax1.twinx()
-    ax2.plot(thresholds, lcc_o, "--", label="original (LCC frac)",   color="#1f77b4", alpha=0.5)
-    ax2.plot(thresholds, lcc_f, "--", label="fine-tuned (LCC frac)", color="#d62728", alpha=0.5)
+    for s in (a, b):
+        ax2.plot(x, lcc[s], "--", label=f"{comparison.label(s)} ({s}) (LCC frac)",
+                 color=comparison.COLORS[s], alpha=0.5)
     ax2.set_ylabel("largest-component fraction")
     ax2.set_ylim(0, 1.02)
 
@@ -114,12 +143,19 @@ def main():
 
     ax1.set_title(f"Avg shortest path length vs. threshold  (n = {n} papers)")
     fig.tight_layout()
-    fig.savefig(args.out, dpi=150)
-    print(f"Wrote {args.out}")
+    out = comparison.ensure_parent(
+        comparison.output_path(cfg, args.out, "path_length_vs_threshold.png"))
+    fig.savefig(out, dpi=150)
+    print(f"Wrote {out}")
 
-    print(f"\n{'threshold':>10}  {'apl_orig':>10}  {'lcc_orig':>9}  {'apl_ft':>10}  {'lcc_ft':>8}")
-    for t, ao, lo, af, lf in zip(thresholds, apl_o, lcc_o, apl_f, lcc_f):
-        print(f"{t:10.3f}  {ao:10.4f}  {lo:9.4f}  {af:10.4f}  {lf:8.4f}")
+    cols = [f"threshold_{a}", f"threshold_{b}",
+            f"apl_{a}", f"lcc_{a}", f"apl_{b}", f"lcc_{b}"]
+    widths = [max(len(c), 10) for c in cols]
+    print("\n" + "  ".join(f"{c:>{w}}" for c, w in zip(cols, widths)))
+    for row in zip(thresholds[a], thresholds[b], apl[a], lcc[a], apl[b], lcc[b]):
+        cells = [f"{v:{w}.3f}" if i < 2 else f"{v:{w}.4f}"
+                 for i, (w, v) in enumerate(zip(widths, row))]
+        print("  ".join(cells))
 
 
 if __name__ == "__main__":

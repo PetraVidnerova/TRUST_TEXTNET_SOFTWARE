@@ -1,6 +1,14 @@
 """
-Compare community structure of the original vs. fine-tuned SPECTER2
-similarity graph.
+Compare community structure of the similarity graphs of two representation
+spaces, A and B (--spaces A B; default: semantic finetuned, i.e. SPECTER2 vs.
+its coupling-fine-tuned variant).
+
+The pair comes from comparison.load_pair, both arrays proven against the
+index's paper_ids; a member that is disabled, unbuilt, diverged or unrecorded
+is refused non-zero before any graph is built.  Each graph is cut at its own
+[spaces.<name>].threshold (--threshold overrides the semantic and fine-tuned
+cut, --tfidf-threshold the lexical one).  Each side's silhouette and
+Davies-Bouldin are scored in that side's own space, named in the scored_in row.
 
 Self-contained: runs Louvain on both thresholded graphs, then reports
   - per-graph: #communities, singleton count, size of largest, modularity
@@ -9,8 +17,9 @@ Self-contained: runs Louvain on both thresholded graphs, then reports
     singletons dropped): silhouette (cosine), Davies-Bouldin
 
 Usage:
-    uv run python3 compare_communities.py                     # threshold 0.94
+    uv run python3 compare_communities.py                     # configured thresholds
     uv run python3 compare_communities.py --threshold 0.9
+    uv run python3 compare_communities.py --spaces semantic lexical
     uv run python3 compare_communities.py --resolution 1.5    # Louvain resolution
     uv run python3 compare_communities.py --csv comm.csv
 """
@@ -29,8 +38,8 @@ from sklearn.metrics import (
 )
 from sklearn.metrics.pairwise import cosine_similarity
 
-EMBEDDINGS_FILE    = "specter2_embeddings.npy"
-EMBEDDINGS_FT_FILE = "specter2finetuned_embeddings.npy"
+import comparison
+import corpus_config
 
 
 def build_graph(embeddings: np.ndarray, threshold: float) -> nx.Graph:
@@ -101,66 +110,78 @@ def embedding_quality(embeddings: np.ndarray, labels: np.ndarray) -> dict:
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--threshold", type=float, default=0.94,
-                    help="Cosine-similarity threshold for edge inclusion (default 0.94)")
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    corpus_config.add_config_argument(ap)
+    comparison.add_pair_argument(ap)
+    ap.add_argument("--threshold", type=float, default=None,
+                    help="cosine-similarity threshold for a semantic or fine-tuned "
+                         "graph (default: [spaces.<name>].threshold)")
+    ap.add_argument("--tfidf-threshold", type=float, default=None,
+                    help="cosine-similarity threshold for the lexical graph "
+                         "(default: [spaces.lexical].threshold)")
     ap.add_argument("--resolution", type=float, default=1.0,
                     help="Louvain resolution parameter (default 1.0)")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--csv", type=str, default=None,
                     help="Optional CSV output path for the summary table")
     args = ap.parse_args()
+    a, b = comparison.parse_pair(ap, args)
+    cfg = corpus_config.load_or_exit()
 
-    print("Loading embeddings…")
-    emb_orig = np.load(EMBEDDINGS_FILE).astype(np.float32)
-    emb_ft   = np.load(EMBEDDINGS_FT_FILE).astype(np.float32)
-    assert emb_orig.shape[0] == emb_ft.shape[0], "node count mismatch"
-    n = emb_orig.shape[0]
+    print(f"Loading {comparison.pair_title(a, b)}…")
+    loaded = comparison.load_pair(cfg, a, b)
+    emb = {s: loaded.spaces[s] for s in (a, b)}
+    thr = {s: comparison.pair_threshold(cfg, s, args.threshold, args.tfidf_threshold)
+           for s in (a, b)}
+    la, lb = comparison.label(a), comparison.label(b)
+    W = max(len(la), len(lb)) + 1
 
-    print(f"Building graphs at threshold {args.threshold}…")
-    G_o = build_graph(emb_orig, args.threshold)
-    G_f = build_graph(emb_ft,   args.threshold)
-    print(f"  original:   {G_o.number_of_edges()} edges")
-    print(f"  fine-tuned: {G_f.number_of_edges()} edges")
+    graphs = {}
+    for s in (a, b):
+        print(f"Building the {comparison.label(s)} ({s}) graph at threshold {thr[s]}…")
+        graphs[s] = build_graph(emb[s], thr[s])
+    for s in (a, b):
+        print(f"  {comparison.label(s) + ':':{W}s} {graphs[s].number_of_edges()} edges")
 
     print(f"Running Louvain (resolution={args.resolution}, seed={args.seed})…")
-    lab_o, comm_o, mod_o = louvain_partition(G_o, args.resolution, args.seed)
-    lab_f, comm_f, mod_f = louvain_partition(G_f, args.resolution, args.seed)
-
-    sum_o = per_graph_summary("original",   lab_o, comm_o, mod_o)
-    sum_f = per_graph_summary("fine-tuned", lab_f, comm_f, mod_f)
+    parts = {s: louvain_partition(graphs[s], args.resolution, args.seed) for s in (a, b)}
 
     print("\nComputing silhouette / Davies-Bouldin on embeddings…")
-    qual_o = embedding_quality(emb_orig, lab_o)
-    qual_f = embedding_quality(emb_ft,   lab_f)
-    sum_o.update(qual_o)
-    sum_f.update(qual_f)
+    rows = []
+    for s in (a, b):
+        labels, comms, mod = parts[s]
+        summary = per_graph_summary(comparison.label(s), labels, comms, mod)
+        summary.update(embedding_quality(emb[s], labels))
+        summary["threshold"] = thr[s]
+        summary["scored_in"] = s
+        rows.append(summary)
 
-    df = pd.DataFrame([sum_o, sum_f]).set_index("graph").T
-    df["delta (ft - orig)"] = pd.to_numeric(df["fine-tuned"], errors="coerce") \
-                            - pd.to_numeric(df["original"],   errors="coerce")
+    delta = f"delta ({lb} - {la})"
+    df = pd.DataFrame(rows).set_index("graph").T
+    df[delta] = pd.to_numeric(df[lb], errors="coerce") \
+              - pd.to_numeric(df[la], errors="coerce")
 
     pd.set_option("display.float_format", lambda x: f"{x:.4f}")
     pd.set_option("display.max_rows", None)
-    print("\n=== Per-graph community structure ===")
+    print(f"\n=== Per-graph community structure: {comparison.pair_title(a, b)} ===")
     print(df)
 
     print("\n=== Cross-graph partition agreement (same nodes, both Louvain) ===")
-    nmi = normalized_mutual_info_score(lab_o, lab_f)
-    ari = adjusted_rand_score(lab_o, lab_f)
+    nmi = normalized_mutual_info_score(parts[a][0], parts[b][0])
+    ari = adjusted_rand_score(parts[a][0], parts[b][0])
     print(f"  NMI (normalized mutual information): {nmi:.4f}")
     print(f"  ARI (adjusted Rand index):           {ari:.4f}")
 
     # top community size distribution (helps see concentration)
     top_k = 8
     print(f"\n=== Top-{top_k} community sizes ===")
-    o_sizes = sorted((len(c) for c in comm_o), reverse=True)[:top_k]
-    f_sizes = sorted((len(c) for c in comm_f), reverse=True)[:top_k]
-    print(f"  original:   {o_sizes}")
-    print(f"  fine-tuned: {f_sizes}")
+    for s in (a, b):
+        sizes = sorted((len(c) for c in parts[s][1]), reverse=True)[:top_k]
+        print(f"  {comparison.label(s) + ':':{W}s} {sizes}")
 
     if args.csv:
-        df.to_csv(args.csv)
+        df.to_csv(comparison.ensure_parent(args.csv))
         print(f"\nWrote {args.csv}")
 
 

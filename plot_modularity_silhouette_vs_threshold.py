@@ -1,12 +1,24 @@
 """
-Sweep the cosine-similarity threshold and plot, for the original and
-fine-tuned SPECTER2 graphs:
+Sweep the cosine-similarity threshold and plot, for the similarity graphs of
+two representation spaces:
 
   - Louvain modularity     vs threshold  →  modularity_vs_threshold.png
+                                            (+ modularity_vs_threshold.csv)
+
+The two spaces are A and B (--spaces A B; default: semantic finetuned, i.e.
+SPECTER2 vs. its coupling-fine-tuned variant), both arrays proven against the
+index's paper_ids by comparison.load_pair; a member that is disabled, unbuilt,
+diverged or unrecorded is refused non-zero before anything is computed.  Each
+space sweeps its own range — --min/--max for semantic and fine-tuned,
+--tfidf-min/--tfidf-max (default 0.02–0.30) for lexical — as
+np.linspace(min, max, steps).  When the two ranges differ, B's curve is drawn
+at A's x positions and B's thresholds go on a top x-axis.  Columns carry each
+space's name; default outputs go under [corpus].output_dir.
 
 Usage:
     uv run python3 plot_modularity_silhouette_vs_threshold.py
     uv run python3 plot_modularity_silhouette_vs_threshold.py --min 0.6 --max 0.98 --steps 25
+    uv run python3 plot_modularity_silhouette_vs_threshold.py --spaces semantic lexical
 """
 import argparse
 from pathlib import Path
@@ -18,8 +30,8 @@ from networkx.algorithms.community import louvain_communities, modularity as nx_
 from sklearn.metrics.pairwise import cosine_similarity
 from tqdm import tqdm
 
-EMBEDDINGS_FILE    = "specter2_embeddings.npy"
-EMBEDDINGS_FT_FILE = "specter2finetuned_embeddings.npy"
+import comparison
+import corpus_config
 
 
 def precompute_sims(embeddings: np.ndarray):
@@ -55,11 +67,18 @@ def sweep(iu, ju, sims, thresholds, n, resolution, seed, label):
     return np.array(mods)
 
 
-def plot_curve(thresholds, y_orig, y_ft, ylabel, title, out_path, ylim=None):
+def plot_curve(loaded, a, b, thresholds, ranges, y_orig, y_ft, ylabel, title,
+               out_path, ylim=None):
+    """A's curve over A's thresholds; B's at the same x positions, with B's own
+    thresholds on a top axis when its range differs."""
+    x = thresholds[a]
     fig, ax = plt.subplots(figsize=(8, 5))
-    ax.plot(thresholds, y_orig, "-o", label="original",   color="#1f77b4", markersize=4, linewidth=2)
-    ax.plot(thresholds, y_ft,   "-o", label="fine-tuned", color="#d62728", markersize=4, linewidth=2)
-    ax.set_xlabel("cosine-similarity threshold", fontsize=16)
+    ax.plot(x, y_orig, "-o", label=f"{comparison.label(a)} ({a})", color=comparison.COLORS[a], markersize=4, linewidth=2)
+    ax.plot(x, y_ft,   "-o", label=f"{comparison.label(b)} ({b})", color=comparison.COLORS[b], markersize=4, linewidth=2)
+    ax.set_xlabel(comparison.sweep_xlabel(a, ranges[a] != ranges[b]), fontsize=16)
+    top = comparison.top_threshold_axis(ax, ranges[a], ranges[b], b, fontsize=16)
+    if top is not None:
+        top.tick_params(labelsize=14)
     ax.set_ylabel(ylabel, fontsize=16)
     ax.set_title(title, fontsize=16)
     ax.tick_params(axis="both", labelsize=14)
@@ -74,43 +93,61 @@ def plot_curve(thresholds, y_orig, y_ft, ylabel, title, out_path, ylim=None):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    corpus_config.add_config_argument(ap)
+    comparison.add_pair_argument(ap)
     ap.add_argument("--min", type=float, default=0.6)
     ap.add_argument("--max", type=float, default=0.98)
+    ap.add_argument("--tfidf-min", type=float, default=comparison.TFIDF_SWEEP[0],
+                    help="lower end of the lexical (TF-IDF) sweep; --min/--max sweep "
+                         "the semantic and fine-tuned spaces")
+    ap.add_argument("--tfidf-max", type=float, default=comparison.TFIDF_SWEEP[1],
+                    help="upper end of the lexical (TF-IDF) sweep")
     ap.add_argument("--steps", type=int, default=20)
     ap.add_argument("--resolution", type=float, default=1.0)
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--mod-out", type=str, default="modularity_vs_threshold.png")
-    ap.add_argument("--csv",     type=str, default="modularity_vs_threshold.csv")
+    ap.add_argument("--mod-out", type=str, default=None,
+                    help="default: modularity_vs_threshold.png under [corpus].output_dir")
+    ap.add_argument("--csv",     type=str, default=None,
+                    help="default: modularity_vs_threshold.csv under [corpus].output_dir")
     args = ap.parse_args()
+    a, b = comparison.parse_pair(ap, args)
+    cfg = corpus_config.load_or_exit()
 
-    print("Loading embeddings…")
-    emb_o = np.load(EMBEDDINGS_FILE).astype(np.float32)
-    emb_f = np.load(EMBEDDINGS_FT_FILE).astype(np.float32)
-    assert emb_o.shape[0] == emb_f.shape[0], "node count mismatch"
-    n = emb_o.shape[0]
+    print(f"Loading {comparison.pair_title(a, b)}…")
+    loaded = comparison.load_pair(cfg, a, b)
+    n = loaded.n
+    ranges = {s: comparison.sweep_range(s, (args.min, args.max),
+                                        (args.tfidf_min, args.tfidf_max))
+              for s in (a, b)}
+    thresholds = {s: np.linspace(*ranges[s], args.steps) for s in (a, b)}
 
     print("Precomputing similarities…")
-    iu_o, ju_o, s_o = precompute_sims(emb_o)
-    iu_f, ju_f, s_f = precompute_sims(emb_f)
+    mod = {}
+    for s in (a, b):
+        iu, ju, sims = precompute_sims(loaded.spaces[s])
+        mod[s] = sweep(iu, ju, sims, thresholds[s], n, args.resolution, args.seed,
+                       comparison.label(s))
 
-    thresholds = np.linspace(args.min, args.max, args.steps)
-    mod_o = sweep(iu_o, ju_o, s_o, thresholds, n, args.resolution, args.seed, "original")
-    mod_f = sweep(iu_f, ju_f, s_f, thresholds, n, args.resolution, args.seed, "fine-tuned")
-
-    plot_curve(thresholds, mod_o, mod_f,
+    out = comparison.ensure_parent(
+        comparison.output_path(cfg, args.mod_out, "modularity_vs_threshold.png"))
+    plot_curve(loaded, a, b, thresholds, ranges, mod[a], mod[b],
                "Louvain modularity (weighted)",
                f"Modularity vs. threshold  (n = {n} papers)",
-               args.mod_out)
+               out)
 
     import pandas as pd
     df = pd.DataFrame({
-        "threshold":       thresholds,
-        "modularity_orig": mod_o,
-        "modularity_ft":   mod_f,
+        f"threshold_{a}":  thresholds[a],
+        f"threshold_{b}":  thresholds[b],
+        f"modularity_{a}": mod[a],
+        f"modularity_{b}": mod[b],
     })
-    df.to_csv(args.csv, index=False)
-    print(f"Wrote {args.csv}")
+    csv = comparison.ensure_parent(
+        comparison.output_path(cfg, args.csv, "modularity_vs_threshold.csv"))
+    df.to_csv(csv, index=False)
+    print(f"Wrote {csv}")
     print("\n" + df.to_string(index=False, float_format=lambda x: f"{x:.4f}"))
 
 

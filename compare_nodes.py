@@ -1,16 +1,28 @@
 """
-Node-level comparison of original vs. fine-tuned SPECTER2 similarity graph.
+Node-level comparison of the similarity graphs of two representation spaces,
+A and B (--spaces A B; default: semantic finetuned, i.e. SPECTER2 vs. its
+coupling-fine-tuned variant).
 
-Produces:
-  - node_centrality.csv             — per-paper centralities + ranks + kNN Jaccard
-  - node_centrality_summary.txt     — Spearman/Kendall per measure + kNN stats
-  - node_centrality_scatter.png     — 2x2 scatter (orig vs ft) per measure
+The pair comes from comparison.load_pair, both arrays proven against the
+index's paper_ids; a member that is disabled, unbuilt, diverged or unrecorded
+is refused non-zero before any graph is built.  Titles come from that same
+index.  Each graph is cut at its own [spaces.<name>].threshold (--threshold
+overrides the semantic and fine-tuned cut, --tfidf-threshold the lexical one).
+
+Produces (default prefix node_centrality under [corpus].output_dir):
+  - {prefix}.csv                    — per-paper centralities + ranks + kNN Jaccard;
+                                      row_index, paper_id, and columns suffixed
+                                      with the space (degree_semantic, …)
+  - {prefix}_summary.txt            — Spearman/Kendall per measure + kNN stats
+  - {prefix}_scatter.png            — 2x2 scatter (A vs B) per measure
   - knn_overlap_vs_k.png            — mean kNN Jaccard vs k
-  - node_centrality.tex             — LaTeX tables (summary, top-shifted papers, kNN sweep)
+                                      ({prefix}_knn_overlap_vs_k.png with --out-prefix)
+  - {prefix}.tex                    — LaTeX tables (summary, top-shifted papers, kNN sweep)
 
 Usage:
     uv run python3 compare_nodes.py
     uv run python3 compare_nodes.py --threshold 0.9 --k 20 --top-n 20
+    uv run python3 compare_nodes.py --spaces semantic lexical
     uv run python3 compare_nodes.py --no-betweenness     # skip the slow one
 """
 import argparse
@@ -23,9 +35,11 @@ import matplotlib.pyplot as plt
 from scipy.stats import spearmanr, kendalltau
 from sklearn.metrics.pairwise import cosine_similarity
 
-EMBEDDINGS_FILE    = "specter2_embeddings.npy"
-EMBEDDINGS_FT_FILE = "specter2finetuned_embeddings.npy"
-INDEX_FILE         = "specter2_index.csv"
+import comparison
+import corpus_config
+import paper_identity
+
+ID = paper_identity.ID_COLUMN
 
 CENTRALITY_LABELS = {
     "strength":    "Weighted degree (strength)",
@@ -135,25 +149,29 @@ def truncate(s: str, n: int) -> str:
 
 # ---------------------------------------------------------------- per-paper CSV
 
-def build_node_table(index: pd.DataFrame,
+def build_node_table(index: pd.DataFrame, paper_ids: list,
                      cent_o: dict, cent_f: dict,
-                     knn_jaccard_primary: np.ndarray, k_primary: int) -> pd.DataFrame:
+                     knn_jaccard_primary: np.ndarray, k_primary: int,
+                     a: str, b: str) -> pd.DataFrame:
+    """Per-paper table; A's columns are suffixed ``_{a}``, B's ``_{b}``."""
     df = index[["title", "authors", "year"]].copy()
     df.insert(0, "row_index", np.arange(len(df)))
+    df.insert(1, ID, list(paper_ids))
     for key in cent_o:
-        df[f"{key}_orig"] = cent_o[key]
-        df[f"{key}_ft"]   = cent_f[key]
+        df[f"{key}_{a}"] = cent_o[key]
+        df[f"{key}_{b}"]   = cent_f[key]
         df[f"{key}_delta"] = cent_f[key] - cent_o[key]
-        df[f"{key}_rank_orig"] = pd.Series(cent_o[key]).rank(ascending=False, method="average").to_numpy()
-        df[f"{key}_rank_ft"]   = pd.Series(cent_f[key]).rank(ascending=False, method="average").to_numpy()
-        df[f"{key}_rank_shift"] = df[f"{key}_rank_ft"] - df[f"{key}_rank_orig"]
+        df[f"{key}_rank_{a}"] = pd.Series(cent_o[key]).rank(ascending=False, method="average").to_numpy()
+        df[f"{key}_rank_{b}"]   = pd.Series(cent_f[key]).rank(ascending=False, method="average").to_numpy()
+        df[f"{key}_rank_shift"] = df[f"{key}_rank_{b}"] - df[f"{key}_rank_{a}"]
     df[f"knn{k_primary}_jaccard"] = knn_jaccard_primary
     return df
 
 
 # ---------------------------------------------------------------- plots
 
-def plot_scatters(cent_o: dict, cent_f: dict, spearman: dict, out_path: str):
+def plot_scatters(cent_o: dict, cent_f: dict, spearman: dict, out_path: str,
+                  a: str, b: str):
     keys = list(cent_o.keys())
     rows = (len(keys) + 1) // 2
     fig, axes = plt.subplots(rows, 2, figsize=(11, 5 * rows))
@@ -172,8 +190,8 @@ def plot_scatters(cent_o: dict, cent_f: dict, spearman: dict, out_path: str):
         if use_log:
             ax.set_xscale("symlog")
             ax.set_yscale("symlog")
-        ax.set_xlabel("original")
-        ax.set_ylabel("fine-tuned")
+        ax.set_xlabel(f"{comparison.label(a)} ({a})")
+        ax.set_ylabel(f"{comparison.label(b)} ({b})")
         ax.set_title(f"{CENTRALITY_LABELS[key]}\nSpearman ρ = {spearman[key]:.3f}")
         ax.grid(True, alpha=0.3)
     for j in range(len(keys), len(axes)):
@@ -183,12 +201,14 @@ def plot_scatters(cent_o: dict, cent_f: dict, spearman: dict, out_path: str):
     plt.close(fig)
 
 
-def plot_knn_sweep(ks: list, mean_orig_vs_ft: list, out_path: str):
+def plot_knn_sweep(ks: list, mean_orig_vs_ft: list, out_path: str,
+                   a: str, b: str):
+    la, lb = comparison.label(a), comparison.label(b)
     fig, ax = plt.subplots(figsize=(7, 4.5))
-    ax.plot(ks, mean_orig_vs_ft, "-o", color="#d62728", linewidth=2)
+    ax.plot(ks, mean_orig_vs_ft, "-o", color=comparison.COLORS[b], linewidth=2)
     ax.set_xlabel("k (neighbourhood size)")
-    ax.set_ylabel("mean Jaccard overlap (orig vs fine-tuned)")
-    ax.set_title("Per-node kNN overlap between original and fine-tuned embeddings")
+    ax.set_ylabel(f"mean Jaccard overlap ({la} vs {lb})")
+    ax.set_title(f"Per-node kNN overlap: {comparison.pair_title(a, b)}")
     ax.set_ylim(0, 1)
     ax.grid(True, alpha=0.3)
     fig.tight_layout()
@@ -198,16 +218,22 @@ def plot_knn_sweep(ks: list, mean_orig_vs_ft: list, out_path: str):
 
 # ---------------------------------------------------------------- LaTeX tables
 
-def write_latex(path: str, threshold: float, k_primary: int,
+def write_latex(path: str, thresholds: dict, k_primary: int,
                 summary_rows: list, knn_rows: list,
                 top_shift_per_metric: dict, knn_jaccard_primary: np.ndarray,
-                node_df: pd.DataFrame, top_n: int):
+                node_df: pd.DataFrame, top_n: int,
+                a: str, b: str):
+    """``thresholds`` maps each space of the pair to its graph's cut."""
     parts = []
+    la, lb = comparison.label(a), comparison.label(b)
+    pair = comparison.tex_escape(comparison.pair_title(a, b))
+    cuts = "; ".join(f"{comparison.label(s)} ({s}) threshold = {thresholds[s]:g}"
+                     for s in (a, b))
 
     # --- Table 1: summary correlations + kNN stats
     parts.append(r"""\begin{table}[htbp]
 \centering
-\caption{Node-level comparison summary (graph threshold = """ + f"{threshold:.2f}" + r""", primary $k$ = """ + str(k_primary) + r""").}
+\caption{Node-level comparison summary, """ + pair + r""" (""" + comparison.tex_escape(cuts) + r""", primary $k$ = """ + str(k_primary) + r""").}
 \label{tab:node-summary}
 \begin{tabular}{lrr}
 \hline
@@ -240,7 +266,7 @@ Centrality measure & Spearman $\rho$ & Kendall $\tau$ \\
     parts.append(r"""
 \begin{table}[htbp]
 \centering
-\caption{Mean per-node Jaccard overlap of top-$k$ neighbours (original vs.\ fine-tuned).}
+\caption{Mean per-node Jaccard overlap of top-$k$ neighbours (""" + pair + r""").}
 \label{tab:knn-sweep}
 \begin{tabular}{rr}
 \hline
@@ -259,18 +285,18 @@ $k$ & Mean Jaccard \\
         parts.append(r"""
 \begin{table}[htbp]
 \centering
-\caption{Top """ + str(top_n) + r""" papers with the largest rank shift in """ + CENTRALITY_LABELS[metric].lower() + r""".}
+\caption{Top """ + str(top_n) + r""" papers with the largest rank shift in """ + CENTRALITY_LABELS[metric].lower() + r""", """ + pair + r""".}
 \label{tab:shift-""" + metric + r"""}
 \begin{tabular}{rlrrrr}
 \hline
-\# & Title (truncated) & Year & Rank orig & Rank ft & $\Delta$ rank \\
+\# & Title (truncated) & Year & Rank """ + la + r""" & Rank """ + lb + r""" & $\Delta$ rank \\
 \hline
 """)
         for i, row in enumerate(top_df.itertuples(index=False), 1):
             title = latex_escape(truncate(row.title, 70))
             year = latex_escape(row.year)
-            r_o = row._asdict()[f"{metric}_rank_orig"]
-            r_f = row._asdict()[f"{metric}_rank_ft"]
+            r_o = row._asdict()[f"{metric}_rank_{a}"]
+            r_f = row._asdict()[f"{metric}_rank_{b}"]
             d   = row._asdict()[f"{metric}_rank_shift"]
             parts.append(f"{i} & {title} & {year} & {r_o:.0f} & {r_f:.0f} & {d:+.0f} \\\\\n")
         parts.append(r"""\hline
@@ -283,7 +309,7 @@ $k$ & Mean Jaccard \\
     parts.append(r"""
 \begin{table}[htbp]
 \centering
-\caption{Top """ + str(top_n) + r""" papers whose top-""" + str(k_primary) + r""" neighbourhood changed most (lowest Jaccard).}
+\caption{Top """ + str(top_n) + r""" papers whose top-""" + str(k_primary) + r""" neighbourhood changed most (lowest Jaccard), """ + pair + r""".}
 \label{tab:knn-most-changed}
 \begin{tabular}{rlrr}
 \hline
@@ -306,33 +332,50 @@ $k$ & Mean Jaccard \\
 # ---------------------------------------------------------------- main
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--threshold", type=float, default=0.94)
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    corpus_config.add_config_argument(ap)
+    comparison.add_pair_argument(ap)
+    ap.add_argument("--threshold", type=float, default=None,
+                    help="cosine threshold for a semantic or fine-tuned graph "
+                         "(default: [spaces.<name>].threshold)")
+    ap.add_argument("--tfidf-threshold", type=float, default=None,
+                    help="cosine threshold for the lexical graph "
+                         "(default: [spaces.lexical].threshold)")
     ap.add_argument("--k", type=int, default=10, help="primary k for kNN comparison")
     ap.add_argument("--ks", type=int, nargs="+", default=[5, 10, 20, 50],
                     help="k values for the sweep plot")
     ap.add_argument("--top-n", type=int, default=15, help="top-N most-shifted papers per metric")
     ap.add_argument("--no-betweenness", action="store_true", help="skip weighted betweenness (slow)")
-    ap.add_argument("--out-prefix", type=str, default="node_centrality")
+    ap.add_argument("--out-prefix", type=str, default=None,
+                    help="output prefix (default: node_centrality under "
+                         "[corpus].output_dir); the kNN sweep plot becomes "
+                         "{prefix}_knn_overlap_vs_k.png")
     args = ap.parse_args()
+    a, b = comparison.parse_pair(ap, args)
+    cfg = corpus_config.load_or_exit()
+    la, lb = comparison.label(a), comparison.label(b)
+    W = max(len(la), len(lb)) + 1
 
-    print("Loading embeddings & index…")
-    emb_o = np.load(EMBEDDINGS_FILE).astype(np.float32)
-    emb_f = np.load(EMBEDDINGS_FT_FILE).astype(np.float32)
-    assert emb_o.shape[0] == emb_f.shape[0], "node count mismatch"
-    n = emb_o.shape[0]
-    index = pd.read_csv(INDEX_FILE).fillna("")
+    print(f"Loading {comparison.pair_title(a, b)} & index…")
+    loaded = comparison.load_pair(cfg, a, b)
+    emb_o, emb_f = loaded.spaces[a], loaded.spaces[b]
+    n = loaded.n
+    # Titles from the very index the pair was proven against.
+    index = pd.read_csv(loaded.index, dtype={ID: str}).fillna("")
+    thr = {s: comparison.pair_threshold(cfg, s, args.threshold, args.tfidf_threshold)
+           for s in (a, b)}
 
-    print(f"Building graphs at threshold {args.threshold}…")
-    G_o = build_graph(emb_o, args.threshold)
-    G_f = build_graph(emb_f, args.threshold)
-    print(f"  original:   {G_o.number_of_edges()} edges")
-    print(f"  fine-tuned: {G_f.number_of_edges()} edges")
+    G_o = build_graph(emb_o, thr[a])
+    G_f = build_graph(emb_f, thr[b])
+    for s, G in ((a, G_o), (b, G_f)):
+        print(f"  {comparison.label(s) + ':':{W}s} {G.number_of_edges()} edges "
+              f"at threshold {thr[s]}")
 
     include_bet = not args.no_betweenness
-    print("Computing centralities for original…")
+    print(f"Computing centralities for {la}…")
     cent_o = compute_centralities(G_o, n, include_bet)
-    print("Computing centralities for fine-tuned…")
+    print(f"Computing centralities for {lb}…")
     cent_f = compute_centralities(G_f, n, include_bet)
 
     # primary kNN
@@ -341,9 +384,13 @@ def main():
     nn_f = topk_neighbours(emb_f, args.k)
     knn_jaccard = jaccard_per_node(nn_o, nn_f)
 
+    prefix = comparison.output_path(cfg, args.out_prefix, "node_centrality")
+    comparison.ensure_parent(prefix)
+
     # node table
-    node_df = build_node_table(index, cent_o, cent_f, knn_jaccard, args.k)
-    csv_path = f"{args.out_prefix}.csv"
+    node_df = build_node_table(index, loaded.paper_ids, cent_o, cent_f,
+                               knn_jaccard, args.k, a, b)
+    csv_path = f"{prefix}.csv"
     node_df.to_csv(csv_path, index=False)
     print(f"Wrote {csv_path}")
 
@@ -370,8 +417,12 @@ def main():
         means.append(float(j.mean()))
 
     # text summary
-    summary_path = f"{args.out_prefix}_summary.txt"
-    lines = ["=== Centrality rank-correlation (orig vs fine-tuned) ==="]
+    summary_path = f"{prefix}_summary.txt"
+    lines = [f"Pair: {comparison.pair_title(a, b)}",
+             "Graph thresholds: " + "; ".join(
+                 f"{comparison.label(s)} ({s}) >= {thr[s]}" for s in (a, b)),
+             "",
+             f"=== Centrality rank-correlation ({la} vs {lb}) ==="]
     for key in cent_o:
         lines.append(f"  {CENTRALITY_LABELS[key]:32s}  Spearman ρ = {spearman[key]: .4f}   Kendall τ = {kendall[key]: .4f}")
     lines.append("")
@@ -387,11 +438,12 @@ def main():
     print("\n" + "\n".join(lines))
 
     # plots
-    scatter_path = f"{args.out_prefix}_scatter.png"
-    plot_scatters(cent_o, cent_f, spearman, scatter_path)
+    scatter_path = f"{prefix}_scatter.png"
+    plot_scatters(cent_o, cent_f, spearman, scatter_path, a, b)
     print(f"Wrote {scatter_path}")
-    knn_plot_path = "knn_overlap_vs_k.png"
-    plot_knn_sweep(args.ks, means, knn_plot_path)
+    knn_plot_path = (f"{prefix}_knn_overlap_vs_k.png" if args.out_prefix
+                     else comparison.output_path(cfg, None, "knn_overlap_vs_k.png"))
+    plot_knn_sweep(args.ks, means, knn_plot_path, a, b)
     print(f"Wrote {knn_plot_path}")
 
     # top-shifted per metric (largest absolute rank change)
@@ -401,9 +453,9 @@ def main():
         top_shift[key] = node_df.reindex(node_df[col].abs().sort_values(ascending=False).index).head(args.top_n)
 
     # LaTeX tables
-    tex_path = f"{args.out_prefix}.tex"
-    write_latex(tex_path, args.threshold, args.k, summary_rows, knn_rows,
-                top_shift, knn_jaccard, node_df, args.top_n)
+    tex_path = f"{prefix}.tex"
+    write_latex(tex_path, thr, args.k, summary_rows, knn_rows,
+                top_shift, knn_jaccard, node_df, args.top_n, a, b)
     print(f"Wrote {tex_path}")
 
 

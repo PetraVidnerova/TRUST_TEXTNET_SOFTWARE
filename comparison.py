@@ -25,6 +25,12 @@ Davies--Bouldin are ``--``, with the reason stated.
 
 Columns are rendered in :data:`COLUMN_ORDER` (coupling, lexical, semantic,
 fine-tuned), the order the comparison tables have always had.
+
+The pairwise scripts (``compare_graphs.py``, ``compare_communities.py``,
+``compare_nodes.py`` and the four ``plot_*_vs_threshold.py`` sweeps) compare two
+spaces named with ``--spaces A B`` and get them from :func:`load_pair`, which
+guards and loads only those two and refuses — never drops — a member that is
+disabled, unbuilt, diverged or unrecorded.
 """
 from __future__ import annotations
 
@@ -184,18 +190,21 @@ def _index_ids(cfg) -> tuple[str, list[str]]:
     return index_path, ids
 
 
-def load(cfg, *, coupling: bool = True, printer=print) -> Loaded:
+def load(cfg, *, coupling: bool = True, spaces=None, printer=print) -> Loaded:
     """Every enabled, built space and (optionally) the coupling matrix, guarded.
 
-    All guards run before anything is loaded.  Refused non-zero: a missing or
-    id-less index, a diverged or unrecorded array or matrix, and nothing left
-    to compare.
+    ``spaces`` restricts both the guards and the loading to the named spaces
+    (default: every space).  All guards run before anything is loaded.
+    Refused non-zero: a missing or id-less index, a diverged or unrecorded
+    array or matrix, and nothing left to compare.
     """
     index_path, ids = _index_ids(cfg)
+    wanted = [s for s in corpus_config.SPACE_NAMES
+              if spaces is None or s in spaces]
 
     checks: dict[str, alignment.Check] = {}
     skipped: dict[str, str] = {}
-    for space in corpus_config.SPACE_NAMES:
+    for space in wanted:
         verdict = analysis_record.check_space(cfg, space, ids, requested=False,
                                               table=index_path)
         if isinstance(verdict, str):
@@ -224,24 +233,24 @@ def load(cfg, *, coupling: bool = True, printer=print) -> Loaded:
             + "; ".join(f"{label(c)}: {skipped[c]}" for c in COLUMN_ORDER
                         if c in skipped)
             + ". Enable and build a space ("
-            + ", ".join(f"[spaces.{s}].enabled" for s in corpus_config.SPACE_NAMES)
+            + ", ".join(f"[spaces.{s}].enabled" for s in wanted)
             + (f") or build the coupling matrix ({COUPLING_KEY})" if coupling else ")"))
 
-    spaces, paths = {}, {}
+    arrays, paths = {}, {}
     for space, check in checks.items():
         loaded = analysis_record.load_checked(check, space)
-        spaces[space] = np.asarray(loaded.array, dtype=np.float32)
+        arrays[space] = np.asarray(loaded.array, dtype=np.float32)
         paths[space] = loaded.path
     matrix = None
     if coupling_check is not None:
         import scipy.sparse as sp
         matrix = sp.load_npz(coupling_check.path)
 
-    result = Loaded(index_path, ids, spaces, paths, matrix,
+    result = Loaded(index_path, ids, arrays, paths, matrix,
                     coupling_check.path if coupling_check else None, skipped)
 
     printer(f"Proven against {index_path} ({result.n} papers):")
-    for space, array in spaces.items():
+    for space, array in arrays.items():
         printer(f"  {space:10s} {paths[space]} {array.shape}")
     if matrix is not None:
         printer(f"  {COUPLING:10s} {result.coupling_path} {matrix.shape} "
@@ -249,3 +258,109 @@ def load(cfg, *, coupling: bool = True, printer=print) -> Loaded:
     for line in result.notes():
         printer(f"  {line}")
     return result
+
+
+# ── Pairwise comparisons ─────────────────────────────────────────────────────
+#
+# The pairwise scripts (compare_graphs.py, compare_communities.py,
+# compare_nodes.py and the plot_*_vs_threshold.py sweeps) compare exactly two
+# spaces, A and B, named with --spaces.  A requested member is refused, never
+# dropped: a pairwise comparison has nothing to compare with one side gone.
+
+DEFAULT_PAIR = ("semantic", "finetuned")
+#: The space whose thresholds come from the --tfidf-* flags; every other space
+#: takes the plain ones.  TF-IDF cosines live on a much smaller scale.
+LEXICAL = "lexical"
+#: Default lexical sweep range of the plot_*_vs_threshold.py scripts.
+TFIDF_SWEEP = (0.02, 0.30)
+
+
+def add_pair_argument(parser) -> None:
+    """Register ``--spaces A B`` (default ``semantic finetuned``)."""
+    parser.add_argument(
+        "--spaces", nargs=2, metavar=("A", "B"), default=list(DEFAULT_PAIR),
+        choices=corpus_config.SPACE_NAMES,
+        help="the two spaces to compare, A then B (default: "
+             f"{' '.join(DEFAULT_PAIR)}; one of {', '.join(corpus_config.SPACE_NAMES)})")
+
+
+def parse_pair(parser, args) -> tuple[str, str]:
+    """The ``--spaces`` pair, or a usage error when both name one space."""
+    a, b = args.spaces
+    if a == b:
+        parser.error(f"--spaces needs two different spaces, got '{a}' twice")
+    return a, b
+
+
+def pair_threshold(cfg, space: str, sim_override: float | None = None,
+                   tfidf_override: float | None = None) -> float:
+    """``space``'s cut: ``--tfidf-threshold`` for lexical, ``--threshold`` for
+    the others, else ``[spaces.<space>].threshold``."""
+    return threshold(cfg, space,
+                     tfidf_override if space == LEXICAL else sim_override)
+
+
+def sweep_range(space: str, sim_range, tfidf_range) -> tuple[float, float]:
+    """The (min, max) a sweep covers for ``space``."""
+    lo, hi = tfidf_range if space == LEXICAL else sim_range
+    return float(lo), float(hi)
+
+
+def load_pair(cfg, a: str, b: str, *, printer=print) -> Loaded:
+    """The two named spaces, proven against the index's ``paper_id``s.
+
+    Only ``a`` and ``b`` are guarded and loaded.  A member that is disabled or
+    unbuilt is refused non-zero quoting the reason, as is a diverged or
+    unrecorded one (by :func:`load`); every refusal comes before any graph is
+    built, so nothing is written.
+    """
+    if a == b:
+        corpus_config.fail(f"a pairwise comparison needs two different spaces, "
+                           f"got '{a}' twice")
+    lines: list[str] = []
+    loaded = load(cfg, coupling=False, spaces=(a, b), printer=lines.append)
+    for space in (a, b):
+        if space in loaded.skipped:
+            corpus_config.fail(
+                f"the {space} space was asked for by --spaces but cannot be "
+                f"compared: {loaded.skipped[space]}")
+    for line in lines:
+        printer(line)
+    return loaded
+
+
+def pair_title(a: str, b: str) -> str:
+    """``SPECTER2 (semantic) vs. Fine-tuned (finetuned)``."""
+    return f"{label(a)} ({a}) vs. {label(b)} ({b})"
+
+
+def top_threshold_axis(ax, range_a, range_b, b: str, **label_kw):
+    """When B's sweep range differs from A's, put B's thresholds on a top axis.
+
+    B's curve is drawn at A's x positions (step *i* of both sweeps shares one
+    x); the top axis maps them to B's own thresholds.  Returns the axis, or
+    None when the ranges are equal (the plot then has one x axis, as before).
+    """
+    (a0, a1), (b0, b1) = range_a, range_b
+    if (a0, a1) == (b0, b1):
+        return None
+    if a1 != a0 and b1 != b0:
+        scale = (b1 - b0) / (a1 - a0)
+    else:
+        scale = 1.0
+
+    def forward(x):
+        return b0 + (np.asarray(x, dtype=float) - a0) * scale
+
+    def inverse(x):
+        return a0 + (np.asarray(x, dtype=float) - b0) / scale
+
+    top = ax.secondary_xaxis("top", functions=(forward, inverse))
+    top.set_xlabel(f"{label(b)} ({b}) cosine-similarity threshold", **label_kw)
+    return top
+
+
+def sweep_xlabel(a: str, ranges_differ: bool) -> str:
+    if ranges_differ:
+        return f"{label(a)} ({a}) cosine-similarity threshold"
+    return "cosine-similarity threshold"

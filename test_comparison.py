@@ -19,6 +19,19 @@ array and a small coupling matrix, each with a build record written by
   * threshold override       → --sim-threshold moves semantic and fine-tuned only
   * nothing to compare       → non-zero naming the keys, nothing written
 
+The pairwise family (story 8d) — `compare_graphs.py`, `compare_communities.py`,
+`compare_nodes.py` and the four `plot_*_vs_threshold.py` sweeps — runs on the
+same fixture with `--spaces A B`:
+
+  * default pair             → both sides named (label + scoring space), outputs
+                               under the output dir; values those of the
+                               scripts' own functions on the raw arrays
+  * other pair               → each graph at its own cut / sweep range
+  * member disabled/unbuilt  → non-zero naming the key or build step, nothing written
+  * diverged / unrecorded    → non-zero with the guard's text, nothing written
+  * bad pair                 → usage error
+  * threshold override       → --threshold cuts both default graphs
+
 Run with:
     uv run python3 -m pytest test_comparison.py
 """
@@ -468,3 +481,415 @@ def test_sweep_out_prefix_places_every_figure_beside_it(corpus):
         assert not derived(corpus, name).exists(), name
     assert not derived(corpus, "threshold_sweep.png").exists()
     assert derived(corpus, "threshold_sweep.csv").exists()
+
+
+# ══ Pairwise comparisons (story 8d) ══════════════════════════════════════════
+#
+# The seven pairwise scripts compare exactly two spaces, named with --spaces.
+# The fixture's semantic and fine-tuned arrays are TF-IDF ones cut at 0.08, so
+# every sweep is given an explicit small range.
+
+import compare_communities                       # noqa: E402
+import compare_graphs                            # noqa: E402
+import plot_lcc_vs_threshold as plot_lcc         # noqa: E402
+import plot_modularity_silhouette_vs_threshold as plot_modularity   # noqa: E402
+
+SWEEP = ("--min", "0.0", "--max", "0.3", "--steps", "4")
+TFIDF_SWEEP = ("--tfidf-min", "0.0", "--tfidf-max", "0.2")
+PAIR_ARGS = {
+    "compare_graphs.py": ("--csv", "graphs.csv"),
+    "compare_communities.py": ("--csv", "communities.csv"),
+    "compare_nodes.py": ("--k", "3", "--ks", "3", "5", "--top-n", "3"),
+    "plot_density_vs_threshold.py": SWEEP,
+    "plot_lcc_vs_threshold.py": SWEEP,
+    "plot_modularity_silhouette_vs_threshold.py": SWEEP,
+    "plot_path_length_vs_threshold.py": SWEEP,
+}
+PAIR_SCRIPTS = list(PAIR_ARGS)
+# Default outputs, under [corpus].output_dir (compare_graphs / _communities
+# write only the explicit --csv).
+PAIR_OUTPUTS = {
+    "compare_graphs.py": [],
+    "compare_communities.py": [],
+    "compare_nodes.py": ["node_centrality.csv", "node_centrality_summary.txt",
+                         "node_centrality_scatter.png", "node_centrality.tex",
+                         "knn_overlap_vs_k.png"],
+    "plot_density_vs_threshold.py": ["density_vs_threshold.png"],
+    "plot_lcc_vs_threshold.py": ["lcc_vs_threshold.png", "lcc_vs_threshold.csv"],
+    "plot_modularity_silhouette_vs_threshold.py": ["modularity_vs_threshold.png",
+                                                   "modularity_vs_threshold.csv"],
+    "plot_path_length_vs_threshold.py": ["path_length_vs_threshold.png"],
+}
+TABLE_CSV = {"compare_graphs.py": "graphs.csv",
+             "compare_communities.py": "communities.csv"}
+
+
+def table_of(root: Path, name: str) -> pd.DataFrame:
+    return pd.read_csv(root / name, index_col=0)
+
+
+# ── comparison.py units ──────────────────────────────────────────────────────
+
+def test_load_restricted_to_named_spaces(corpus, monkeypatch):
+    monkeypatch.chdir(corpus)
+    derived(corpus, "tfidf_embeddings.record.json").unlink()   # lexical unguardable
+    loaded = comparison.load(load_cfg(corpus), coupling=False,
+                             spaces=("semantic", "finetuned"), printer=lambda *_: None)
+    assert list(loaded.spaces) == ["semantic", "finetuned"]
+    assert "lexical" not in loaded.skipped
+
+
+def test_load_pair_refuses_a_skipped_member(corpus, monkeypatch, capsys):
+    monkeypatch.chdir(corpus)
+    configure(corpus, finetuned="enabled = false")
+    with pytest.raises(SystemExit) as exc:
+        comparison.load_pair(load_cfg(corpus), "semantic", "finetuned")
+    assert exc.value.code == 2
+    assert "[spaces.finetuned].enabled = false" in capsys.readouterr().err
+
+
+def test_pair_threshold_and_sweep_range_follow_the_scale(tmp_path):
+    cfg = corpus_config.load_config(cwd=tmp_path)            # no corpus.toml: defaults
+    assert comparison.pair_threshold(cfg, "semantic") == 0.94
+    assert comparison.pair_threshold(cfg, "lexical") == 0.10
+    assert comparison.pair_threshold(cfg, "finetuned", 0.9, 0.2) == 0.9
+    assert comparison.pair_threshold(cfg, "lexical", 0.9, 0.2) == 0.2
+    assert comparison.sweep_range("lexical", (0.6, 0.9), (0.02, 0.3)) == (0.02, 0.3)
+    assert comparison.sweep_range("semantic", (0.6, 0.9), (0.02, 0.3)) == (0.6, 0.9)
+
+
+# ── Default ──────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("script", PAIR_SCRIPTS)
+def test_pair_default_names_both_sides_under_output_dir(corpus, script):
+    result = run(script, *PAIR_ARGS[script], cwd=corpus)
+    assert "SPECTER2" in result.stdout and "Fine-tuned" in result.stdout
+    for name in PAIR_OUTPUTS[script]:
+        assert derived(corpus, name).exists(), name
+        assert not (corpus / name).exists(), name
+    if script in TABLE_CSV:
+        df = table_of(corpus, TABLE_CSV[script])
+        assert list(df.columns) == ["SPECTER2", "Fine-tuned",
+                                    "delta (Fine-tuned - SPECTER2)"]
+        assert list(df.loc["scored_in", ["SPECTER2", "Fine-tuned"]]) == \
+            ["semantic", "finetuned"]
+        assert list(df.loc["threshold", ["SPECTER2", "Fine-tuned"]].astype(float)) \
+            == [0.08, 0.08]
+
+
+def test_nodes_table_carries_paper_ids_and_space_suffixes(corpus):
+    run("compare_nodes.py", *PAIR_ARGS["compare_nodes.py"], cwd=corpus)
+    df = pd.read_csv(derived(corpus, "node_centrality.csv"), dtype={ID: str})
+    assert list(df.columns[:3]) == ["row_index", ID, "title"]
+    assert list(df[ID]) == index_ids(corpus)
+    for col in ("strength_semantic", "strength_finetuned", "strength_rank_semantic",
+                "strength_rank_finetuned", "strength_rank_shift"):
+        assert col in df.columns, col
+    assert not any(c.endswith(("_orig", "_ft")) for c in df.columns)
+    summary = text_of(corpus, "node_centrality_summary.txt")
+    assert "SPECTER2 (semantic) vs. Fine-tuned (finetuned)" in summary
+    assert "Rank SPECTER2 & Rank Fine-tuned" in text_of(corpus, "node_centrality.tex")
+
+
+def test_nodes_out_prefix_names_the_knn_plot(corpus):
+    run("compare_nodes.py", *PAIR_ARGS["compare_nodes.py"], "--out-prefix",
+        "figs/n", cwd=corpus)
+    for name in ("n.csv", "n_summary.txt", "n_scatter.png", "n.tex",
+                 "n_knn_overlap_vs_k.png"):
+        assert (corpus / "figs" / name).exists(), name
+    assert not derived(corpus, "knn_overlap_vs_k.png").exists()
+
+
+def test_sweep_csv_has_one_threshold_column_per_space(corpus):
+    run("plot_lcc_vs_threshold.py", *SWEEP, cwd=corpus)
+    df = csv_of(corpus, "lcc_vs_threshold.csv")
+    assert list(df.columns) == ["threshold_semantic", "threshold_finetuned",
+                                "lcc_semantic", "lcc_frac_semantic",
+                                "lcc_finetuned", "lcc_frac_finetuned"]
+    assert np.allclose(df["threshold_semantic"], np.linspace(0.0, 0.3, 4))
+    assert np.allclose(df["threshold_finetuned"], np.linspace(0.0, 0.3, 4))
+
+
+# ── Value parity against the scripts' own functions on raw arrays ───────────
+
+def raw_space(root: Path, space: str) -> np.ndarray:
+    name = {"semantic": "specter2_embeddings.npy",
+            "finetuned": "specter2finetuned_embeddings.npy",
+            "lexical": "tfidf_embeddings.npy"}[space]
+    return np.load(derived(root, name)).astype(np.float32)
+
+
+@pytest.mark.parametrize("extra,sides", [
+    ((), (("semantic", "SPECTER2", 0.08), ("finetuned", "Fine-tuned", 0.08))),
+    (("--spaces", "semantic", "lexical", "--tfidf-threshold", "0.05"),
+     (("semantic", "SPECTER2", 0.08), ("lexical", "TF-IDF", 0.05))),
+])
+def test_communities_values_are_the_scripts_own(corpus, extra, sides):
+    """Each side's values are the script's own functions at that side's own cut."""
+    run("compare_communities.py", "--csv", "communities.csv", *extra, cwd=corpus)
+    df = table_of(corpus, "communities.csv")
+    for space, column, cut in sides:
+        emb = raw_space(corpus, space)
+        G = compare_communities.build_graph(emb, cut)
+        lab, comms, mod = compare_communities.louvain_partition(G, 1.0, 42)
+        expected = compare_communities.per_graph_summary(column, lab, comms, mod)
+        expected.update(compare_communities.embedding_quality(emb, lab))
+        expected["threshold"] = cut
+        for key, value in expected.items():
+            if key == "graph":
+                continue
+            assert float(df.loc[key, column]) == pytest.approx(value, nan_ok=True), \
+                (column, key)
+
+
+def test_graphs_other_pair_edges_at_each_sides_own_cut(corpus):
+    run("compare_graphs.py", "--csv", "graphs.csv", "--spaces", "semantic", "lexical",
+        "--tfidf-threshold", "0.05", cwd=corpus)
+    df = table_of(corpus, "graphs.csv")
+    for space, column, cut in (("semantic", "SPECTER2", 0.08), ("lexical", "TF-IDF", 0.05)):
+        G, _ = compare_graphs.build_graph(raw_space(corpus, space), cut)
+        assert int(float(df.loc["edges", column])) == G.number_of_edges(), column
+    edges = [compare_graphs.build_graph(raw_space(corpus, s), c)[0].number_of_edges()
+             for s, c in (("lexical", 0.05), ("lexical", 0.08))]
+    assert edges[0] != edges[1]          # the two cuts are distinguishable here
+
+
+def test_nodes_other_pair_names_each_cut(corpus):
+    run("compare_nodes.py", *PAIR_ARGS["compare_nodes.py"], "--spaces", "semantic",
+        "lexical", "--tfidf-threshold", "0.05", cwd=corpus)
+    summary = text_of(corpus, "node_centrality_summary.txt")
+    assert "SPECTER2 (semantic) >= 0.08" in summary
+    assert "TF-IDF (lexical) >= 0.05" in summary
+    assert "TF-IDF (lexical) threshold = 0.05" in text_of(corpus, "node_centrality.tex")
+
+
+def test_modularity_sweep_values_are_the_scripts_own(corpus):
+    run("plot_modularity_silhouette_vs_threshold.py", *SWEEP, cwd=corpus)
+    df = csv_of(corpus, "modularity_vs_threshold.csv")
+    thresholds = np.linspace(0.0, 0.3, 4)
+    n = len(index_ids(corpus))
+    for space in ("semantic", "finetuned"):
+        iu, ju, sims = plot_modularity.precompute_sims(raw_space(corpus, space))
+        expected = plot_modularity.sweep(iu, ju, sims, thresholds, n, 1.0, 42, space)
+        assert np.allclose(df[f"modularity_{space}"], expected, equal_nan=True), space
+
+
+def test_lcc_other_pair_sweeps_b_over_its_own_range(corpus):
+    run("plot_lcc_vs_threshold.py", *SWEEP, *TFIDF_SWEEP,
+        "--spaces", "semantic", "lexical", cwd=corpus)
+    df = csv_of(corpus, "lcc_vs_threshold.csv")
+    n = len(index_ids(corpus))
+    for space, (lo, hi) in (("semantic", (0.0, 0.3)), ("lexical", (0.0, 0.2))):
+        thresholds = np.linspace(lo, hi, 4)
+        iu, ju, sims = plot_lcc.precompute_sims(raw_space(corpus, space))
+        expected = plot_lcc.sweep(iu, ju, sims, thresholds, n, space)
+        assert list(df[f"lcc_{space}"]) == list(expected), space
+        assert np.allclose(df[f"threshold_{space}"], thresholds), space
+
+
+def test_top_threshold_axis_maps_a_onto_b():
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots()
+    try:
+        assert comparison.top_threshold_axis(ax, (0.0, 0.3), (0.0, 0.3), "finetuned") is None
+        top = comparison.top_threshold_axis(ax, (0.0, 0.3), (0.0, 0.2), "lexical")
+        assert top is not None
+        forward, inverse = top._functions
+        assert float(forward(0.0)) == pytest.approx(0.0)
+        assert float(forward(0.3)) == pytest.approx(0.2)
+        assert float(inverse(0.2)) == pytest.approx(0.3)
+        assert float(inverse(forward(0.17))) == pytest.approx(0.17)
+        assert "TF-IDF (lexical)" in top.get_xlabel()
+    finally:
+        plt.close(fig)
+    assert comparison.sweep_xlabel("semantic", False) == "cosine-similarity threshold"
+    assert "SPECTER2 (semantic)" in comparison.sweep_xlabel("semantic", True)
+
+
+# ── Other pair ───────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("script", PAIR_SCRIPTS)
+def test_other_pair_names_its_spaces(corpus, script):
+    result = run(script, *PAIR_ARGS[script], *TFIDF_SWEEP,
+                 "--spaces", "semantic", "lexical", cwd=corpus) \
+        if script.startswith("plot_") else \
+        run(script, *PAIR_ARGS[script], "--tfidf-threshold", "0.05",
+            "--spaces", "semantic", "lexical", cwd=corpus)
+    assert "SPECTER2" in result.stdout and "TF-IDF" in result.stdout
+    assert "Fine-tuned" not in result.stdout
+    if script in TABLE_CSV:
+        df = table_of(corpus, TABLE_CSV[script])
+        assert list(df.columns[:2]) == ["SPECTER2", "TF-IDF"]
+        assert list(df.loc["scored_in", ["SPECTER2", "TF-IDF"]]) == \
+            ["semantic", "lexical"]
+        # Each graph at its own cut: semantic configured, lexical overridden.
+        assert list(df.loc["threshold", ["SPECTER2", "TF-IDF"]].astype(float)) \
+            == [0.08, 0.05]
+
+
+def test_other_pair_sweeps_each_space_over_its_own_range(corpus):
+    run("plot_lcc_vs_threshold.py", *SWEEP, *TFIDF_SWEEP,
+        "--spaces", "semantic", "lexical", cwd=corpus)
+    df = csv_of(corpus, "lcc_vs_threshold.csv")
+    assert np.allclose(df["threshold_semantic"], np.linspace(0.0, 0.3, 4))
+    assert np.allclose(df["threshold_lexical"], np.linspace(0.0, 0.2, 4))
+    assert "lcc_lexical" in df.columns
+
+
+def test_threshold_flag_leaves_the_lexical_cut_configured(corpus):
+    run("compare_graphs.py", "--csv", "graphs.csv", "--threshold", "0.3",
+        "--spaces", "lexical", "semantic", cwd=corpus)
+    df = table_of(corpus, "graphs.csv")
+    assert list(df.columns[:2]) == ["TF-IDF", "SPECTER2"]
+    assert list(df.loc["threshold", ["TF-IDF", "SPECTER2"]].astype(float)) == [0.08, 0.3]
+
+
+# ── Member disabled or unbuilt ───────────────────────────────────────────────
+
+@pytest.mark.parametrize("script", PAIR_SCRIPTS)
+def test_disabled_member_is_refused_writing_nothing(corpus, script):
+    configure(corpus, finetuned="enabled = false")
+    before = snapshot(corpus)
+    result = run(script, *PAIR_ARGS[script], cwd=corpus, expect=2)
+    assert "[spaces.finetuned].enabled = false" in result.stderr
+    assert snapshot(corpus) == before
+    assert not any((corpus / n).exists() for n in TABLE_CSV.values())
+
+
+@pytest.mark.parametrize("script", PAIR_SCRIPTS)
+def test_unbuilt_member_is_refused_naming_the_build_step(corpus, script):
+    derived(corpus, "specter2finetuned_embeddings.npy").unlink()
+    before = snapshot(corpus)
+    result = run(script, *PAIR_ARGS[script], cwd=corpus, expect=2)
+    assert "[spaces.finetuned] has no array" in result.stderr
+    assert "embed_specter2.py --finetuned" in result.stderr
+    assert snapshot(corpus) == before
+
+
+def test_unrequested_space_is_not_guarded(corpus):
+    """Only the two named spaces are guarded: a broken lexical space is ignored."""
+    swap_record_ids(corpus, "tfidf_embeddings.record.json")
+    run("compare_communities.py", cwd=corpus)
+
+
+# ── Diverged or unrecorded ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize("script", PAIR_SCRIPTS)
+def test_diverged_member_is_refused_writing_nothing(corpus, script):
+    swap_record_ids(corpus, "specter2finetuned_embeddings.record.json")
+    before = snapshot(corpus)
+    result = run(script, *PAIR_ARGS[script], cwd=corpus, expect=2)
+    assert "order differs" in result.stderr
+    assert snapshot(corpus) == before
+    assert not any((corpus / n).exists() for n in TABLE_CSV.values())
+
+
+@pytest.mark.parametrize("script", ["compare_nodes.py", "plot_lcc_vs_threshold.py"])
+def test_unrecorded_member_is_refused_writing_nothing(corpus, script):
+    derived(corpus, "specter2_embeddings.record.json").unlink()
+    before = snapshot(corpus)
+    result = run(script, *PAIR_ARGS[script], cwd=corpus, expect=2)
+    assert "no build record" in result.stderr
+    assert snapshot(corpus) == before
+
+
+# ── Bad pair ─────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("script", PAIR_SCRIPTS)
+@pytest.mark.parametrize("pair,message", [
+    (("semantic", "semantic"), "two different spaces"),
+    (("semantic", "emb"), "invalid choice"),
+])
+def test_bad_pair_is_a_usage_error(corpus, script, pair, message):
+    before = snapshot(corpus)
+    result = run(script, *PAIR_ARGS[script], "--spaces", *pair, cwd=corpus, expect=2)
+    assert "usage:" in result.stderr and message in result.stderr
+    assert snapshot(corpus) == before
+
+
+# ── Threshold override ───────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("script", ["compare_graphs.py", "compare_communities.py"])
+def test_threshold_override_cuts_both_default_graphs(corpus, script):
+    run(script, *PAIR_ARGS[script], "--threshold", "0.3", cwd=corpus)
+    df = table_of(corpus, TABLE_CSV[script])
+    assert list(df.loc["threshold", ["SPECTER2", "Fine-tuned"]].astype(float)) \
+        == [0.3, 0.3]
+
+
+def test_threshold_override_reaches_compare_nodes(corpus):
+    result = run("compare_nodes.py", *PAIR_ARGS["compare_nodes.py"],
+                 "--threshold", "0.3", cwd=corpus)
+    assert "SPECTER2 (semantic) >= 0.3; Fine-tuned (finetuned) >= 0.3" in result.stdout
+
+
+# ── Parity with differing cuts / ranges ──────────────────────────────────────
+
+import plot_lcc_vs_threshold as plot_lcc                           # noqa: E402
+
+
+def test_communities_other_pair_values_at_each_sides_own_cut(corpus):
+    """B (lexical) is built at its own cut, not A's: 0.08 vs. 0.05."""
+    run("compare_communities.py", "--csv", "communities.csv",
+        "--spaces", "semantic", "lexical", "--tfidf-threshold", "0.05", cwd=corpus)
+    df = table_of(corpus, "communities.csv")
+    for space, column, cut in (("semantic", "SPECTER2", 0.08),
+                               ("lexical", "TF-IDF", 0.05)):
+        emb = raw_space(corpus, space)
+        G = compare_communities.build_graph(emb, cut)
+        lab, comms, mod = compare_communities.louvain_partition(G, 1.0, 42)
+        expected = compare_communities.per_graph_summary(column, lab, comms, mod)
+        expected.update(compare_communities.embedding_quality(emb, lab))
+        for key, value in expected.items():
+            if key == "graph":
+                continue
+            assert float(df.loc[key, column]) == pytest.approx(value, nan_ok=True), \
+                (column, key)
+    # The two cuts give different lexical graphs, so the test can tell them apart.
+    lex = raw_space(corpus, "lexical")
+    assert compare_communities.build_graph(lex, 0.05).number_of_edges() != \
+        compare_communities.build_graph(lex, 0.08).number_of_edges()
+
+
+def test_lcc_other_pair_values_over_each_sides_own_range(corpus):
+    run("plot_lcc_vs_threshold.py", "--min", "0.0", "--max", "0.3", "--steps", "4",
+        "--tfidf-min", "0.05", "--tfidf-max", "0.2",
+        "--spaces", "semantic", "lexical", cwd=corpus)
+    df = csv_of(corpus, "lcc_vs_threshold.csv")
+    for space, lo, hi in (("semantic", 0.0, 0.3), ("lexical", 0.05, 0.2)):
+        thresholds = np.linspace(lo, hi, 4)
+        iu, ju, sims = plot_lcc.precompute_sims(raw_space(corpus, space))
+        expected = plot_lcc.sweep(iu, ju, sims, thresholds, 24, space)
+        assert np.allclose(df[f"threshold_{space}"], thresholds), space
+        assert list(df[f"lcc_{space}"]) == list(expected), space
+    # A's range would give B other values, so the test can tell them apart.
+    iu, ju, sims = plot_lcc.precompute_sims(raw_space(corpus, "lexical"))
+    assert list(plot_lcc.sweep(iu, ju, sims, np.linspace(0.0, 0.3, 4), 24, "x")) != \
+        list(df["lcc_lexical"])
+
+
+# ── Sweep axes ───────────────────────────────────────────────────────────────
+
+def test_top_threshold_axis_and_sweep_xlabel():
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots()
+    try:
+        assert comparison.top_threshold_axis(ax, (0.6, 0.9), (0.6, 0.9), "finetuned") is None
+        top = comparison.top_threshold_axis(ax, (0.6, 0.9), (0.02, 0.3), "lexical")
+        assert top is not None
+        forward, inverse = top._functions
+        assert float(forward(0.6)) == pytest.approx(0.02)
+        assert float(forward(0.9)) == pytest.approx(0.3)
+        xs = np.linspace(0.6, 0.9, 7)
+        assert np.allclose(inverse(forward(xs)), xs)
+        assert "TF-IDF" in top.get_xlabel() and "lexical" in top.get_xlabel()
+    finally:
+        plt.close(fig)
+    assert comparison.sweep_xlabel("semantic", False) == "cosine-similarity threshold"
+    differing = comparison.sweep_xlabel("semantic", True)
+    assert "SPECTER2" in differing and "semantic" in differing
