@@ -1,3 +1,8 @@
+#!/usr/bin/env bash
+# Stop at the first stage that fails: a later stage must never run on the
+# outputs of one that was refused.
+set -euo pipefail
+
 # 1. Re-cluster with fine-tuned embeddings
 uv run python3 cluster_papers.py --method embeddings_ft --config artcon.toml
 uv run python3 cluster_papers.py --method louvain_embeddings_ft --config artcon.toml

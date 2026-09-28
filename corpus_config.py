@@ -409,17 +409,22 @@ def check_non_negative_int(value, where: str) -> int:
     return value
 
 
-def check_number(value, where: str, *, minimum=None, positive: bool = False) -> float:
+def check_number(value, where: str, *, minimum=None, positive: bool = False,
+                 finite: bool = False) -> float:
     """Validate a real-valued knob, naming the key when it is not one.
 
     TOML gives back ``int`` for ``1`` and ``float`` for ``1.0``; both are fine
-    here, but ``true`` is neither however much Python disagrees.
+    here, but ``true`` is neither however much Python disagrees.  TOML also
+    accepts ``inf``; with ``finite`` that is refused too — a threshold of
+    ``inf`` is a graph with no edge in it.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ConfigError(f"{where} must be a number, not {value!r}")
     number = float(value)
     if number != number:                                          # NaN
         raise ConfigError(f"{where} must be a number, not {value!r}")
+    if finite and number in (float("inf"), float("-inf")):
+        raise ConfigError(f"{where} must be a finite number, not {value!r}")
     if positive and number <= 0:
         raise ConfigError(f"{where} must be greater than 0, not {value!r}")
     if minimum is not None and number < minimum:
@@ -755,6 +760,11 @@ def load_config(path: str | os.PathLike | None = None,
     return cfg
 
 
+# [spaces.<name>] knobs that must be finite numbers: a threshold that is a
+# string fails mid-run, and one that is ``inf`` or ``nan`` draws nothing.
+_SPACE_NUMBERS = ("threshold", "viewer_min", "viewer_default")
+
+
 def _check_spaces(user: dict, cfg: CorpusConfig, where) -> None:
     """Refuse a ``[spaces]`` section that would silently not say what it means.
 
@@ -769,6 +779,9 @@ def _check_spaces(user: dict, cfg: CorpusConfig, where) -> None:
     * ``strategy`` must name a strategy that exists, and ``knn_k`` and ``block``
       must be positive integers — a graph built from ``strategy = "ann"`` or
       ``knn_k = 0`` is not a graph the user asked for.
+    * ``threshold``, ``viewer_min`` and ``viewer_default`` must be finite
+      numbers and ``viewer_steps`` a list of them — otherwise the stage that
+      reads one fails mid-run, or the viewer draws nothing.
     * At least one space must be enabled — there would be nothing to build a
       graph from.
     """
@@ -805,6 +818,18 @@ def _check_spaces(user: dict, cfg: CorpusConfig, where) -> None:
                            f"{where}: [spaces.{name}].knn_k")
         check_positive_int(cfg.get(f"spaces.{name}.block", DEFAULT_GRAPH_BLOCK),
                            f"{where}: [spaces.{name}].block")
+        for key in _SPACE_NUMBERS:
+            value = cfg.get(f"spaces.{name}.{key}")
+            if value is not None:
+                check_number(value, f"{where}: [spaces.{name}].{key}", finite=True)
+        steps = cfg.get(f"spaces.{name}.viewer_steps")
+        if steps is not None:
+            if not isinstance(steps, list):
+                raise ConfigError(f"{where}: [spaces.{name}].viewer_steps must "
+                                  f"be a list of numbers, not {steps!r}")
+            for step in steps:
+                check_number(step, f"{where}: [spaces.{name}].viewer_steps",
+                             finite=True)
     if not cfg.enabled_spaces:
         raise ConfigError(
             f"{where}: [spaces] enables no representation space — set "
@@ -848,6 +873,15 @@ def _check_viewer(user: dict, cfg: CorpusConfig, where) -> None:
         value = cfg.get(f"viewer.{key}")
         if value is not None:
             check_positive_int(value, f"{where}: [viewer].{key}")
+    # Equal bounds are allowed — a single-year corpus may pin its one year,
+    # and the colour ramp divides by max(span, 1) — but an inverted range
+    # would colour every paper by a ramp running backwards.
+    year_min, year_max = cfg.get("viewer.year_min"), cfg.get("viewer.year_max")
+    if year_min is not None and year_max is not None and year_max < year_min:
+        raise ConfigError(
+            f"{where}: [viewer].year_max ({year_max}) is before "
+            f"[viewer].year_min ({year_min}) — swap them, or leave either unset "
+            "to take the corpus's own")
     for key in _VIEWER_POSITIVE_INTS:
         check_positive_int(cfg.get(f"viewer.{key}", DEFAULTS["viewer"][key]),
                            f"{where}: [viewer].{key}")

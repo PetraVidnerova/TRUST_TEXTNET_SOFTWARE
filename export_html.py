@@ -9,8 +9,12 @@ per-space thresholds come from the corpus configuration (see corpus_config.py).
 Node ids are row numbers because that is how the embedding arrays and the
 pre-computed edge lists are addressed. Everything else goes through the paper's
 identifier: annotation sources are joined on it (records naming a paper or claim
-this corpus does not hold are counted and reported), and the link to a paper's
-detail page is built from it, matching export_paper_pages.py's papers/{id}.html.
+this corpus does not hold are counted and reported), keyphrases and cluster
+assignments are joined on it (a keyphrase table that is not exactly this
+corpus omits the keyword mode; a paper absent from the clusters table is
+noise), the coupling matrix — addressed by row like the arrays — must pass the
+alignment guard or its mode is omitted, and the link to a paper's detail page
+is built from it, matching export_paper_pages.py's papers/{id}.html.
 
 Annotation is a plugin (annotation.py), off by default.  Off, the page carries
 no annotation control, constant or script, and no annotation file is opened;
@@ -59,10 +63,13 @@ import json
 import math
 import os
 import re
+from collections import Counter
+
 import numpy as np
 import pandas as pd
 from pyvis.network import Network
 
+import alignment
 import analysis_record
 import annotation
 import corpus_config
@@ -75,9 +82,6 @@ CFG = corpus_config.load_or_exit()
 KEYWORDS_FILE      = CFG.artifact("keywords")
 CLUSTERS_FILE      = CFG.artifact("clusters")
 COUPLING_FILE      = CFG.artifact("coupling_npz")
-TOPIC_LABELS_FILE       = CFG.artifact("topic_labels")
-TOPIC_LABELS_FT_FILE    = CFG.artifact("topic_labels_ft")
-TOPIC_LABELS_TFIDF_FILE = CFG.artifact("topic_labels_lexical")
 # Directory of per-paper pages, as linked from the graph (export_paper_pages.py
 # writes them there — one configuration key, so the two cannot disagree).
 PAPER_PAGES_DIR = CFG.artifact("paper_pages_dir")
@@ -357,74 +361,93 @@ def cluster_to_color(cid: int) -> str:
     return f"#{int(r*255):02x}{int(g*255):02x}{int(b*255):02x}"
 
 
-def load_cluster_data(include_stance: bool):
-    """Return dict of {method: (node_clusters, palette)} or {}.
+def load_cluster_data(table_ids):
+    """Return ``{column: {label, nodes, palette, leg_labels}}``, or ``{}``.
 
-    The stance clustering column belongs to the annotation plugin and is left
-    out unless ``include_stance`` — a stale one in the table must not put an
-    annotation control on a page whose corpus has annotation off.
+    The columns offered, their labels and their topic-label files come from
+    analysis_record.shown() — the registry the paper pages read too — so a
+    column of a disabled space, or of the annotation plugin with it off, is not
+    offered however stale the table is, and a column is called the same thing
+    here as on its paper's page.
+
+    Assignments are joined to nodes on ``paper_id``, never by row: a node whose
+    paper is absent from the table, or whose cell is blank, is noise (-1).  A
+    table whose papers cannot be identified colours nothing.
     """
     if not os.path.exists(CLUSTERS_FILE):
         print(f"  No {CLUSTERS_FILE} found — cluster colouring will be disabled.")
         return {}
+    if not table_ids:
+        print(f"  cluster colouring disabled: the index carries no verified "
+              f"{paper_identity.ID_COLUMN} for every row, so {CLUSTERS_FILE} "
+              "cannot be joined to its nodes — run migrate_identity.py")
+        return {}
     df = pd.read_csv(CLUSTERS_FILE, dtype={paper_identity.ID_COLUMN: str})
-    # Cluster assignments are read by row, so the cluster table must be in the
-    # index's order. Check that by identifier — a silently reordered table would
-    # colour every node with another paper's cluster.
-    _, _, problems = paper_identity.ensure_frame_identity(df, CFG, table=CLUSTERS_FILE)
+    # A legacy table gains its identifiers here, by verification against a
+    # table that has them.  Its order no longer matters — the join below is on
+    # the identifier — so only a table that could not be identified at all
+    # stops the colouring.
+    df, how, problems = paper_identity.ensure_frame_identity(
+        df, CFG, table=CLUSTERS_FILE)
     for problem in problems:
         print(f"  warning: {problem}")
-
-    # Load BERTopic labels if available
-    topic_labels = {}
-    if os.path.exists(TOPIC_LABELS_FILE):
-        with open(TOPIC_LABELS_FILE, encoding="utf-8") as f:
-            topic_labels = json.load(f)
-    topic_labels_ft = {}
-    if os.path.exists(TOPIC_LABELS_FT_FILE):
-        with open(TOPIC_LABELS_FT_FILE, encoding="utf-8") as f:
-            topic_labels_ft = json.load(f)
-    topic_labels_tfidf = {}
-    if os.path.exists(TOPIC_LABELS_TFIDF_FILE):
-        with open(TOPIC_LABELS_TFIDF_FILE, encoding="utf-8") as f:
-            topic_labels_tfidf = json.load(f)
+    if how is None:
+        print(f"  cluster colouring disabled: {CLUSTERS_FILE} has no usable "
+              f"{paper_identity.ID_COLUMN}")
+        return {}
+    ids = [str(v if v == v else "").strip()
+           for v in df[paper_identity.ID_COLUMN]]
+    duplicated = sorted(pid for pid, n in Counter(ids).items() if pid and n > 1)
+    if duplicated:
+        print(f"  cluster colouring disabled: {CLUSTERS_FILE} holds "
+              f"{paper_identity.ID_COLUMN} {', '.join(duplicated[:5])} on more "
+              "than one row, so its clusters cannot be joined to nodes")
+        return {}
+    row_of = {pid: r for r, pid in enumerate(ids) if pid}
+    rows = [row_of.get(pid) for pid in table_ids]
+    absent = sum(r is None for r in rows)
+    if absent:
+        print(f"  {absent} of {len(table_ids)} papers are not in "
+              f"{CLUSTERS_FILE} — shown as noise")
+    blank = sum(1 for pid in ids if not pid)
+    if blank:
+        print(f"  {blank} row(s) of {CLUSTERS_FILE} have no "
+              f"{paper_identity.ID_COLUMN} — ignored")
+    wanted = set(table_ids)
+    strangers = sum(1 for pid in ids if pid and pid not in wanted)
+    if strangers:
+        print(f"  {strangers} row(s) of {CLUSTERS_FILE} name a paper not in "
+              "the index — ignored")
 
     result = {}
-    for col, label in [("cluster_embeddings",         "Clusters (embeddings)"),
-                        ("cluster_keywords",            "Clusters (keywords)"),
-                        ("cluster_stance",              "Clusters (stance)"),
-                        ("cluster_louvain_embeddings",  "Clusters (Louvain, emb.)"),
-                        ("cluster_louvain_keywords",    "Clusters (Louvain, keywords)"),
-                        ("cluster_topic",               "Topics (BERTopic)"),
-                        ("cluster_embeddings_ft",        "Clusters (emb., fine-tuned)"),
-                        ("cluster_louvain_embeddings_ft","Clusters (Louvain, emb. FT)"),
-                        ("cluster_topic_ft",             "Topics BERTopic (fine-tuned)"),
-                        ("cluster_tfidf",                "Clusters (TF-IDF)"),
-                        ("cluster_louvain_tfidf",        "Clusters (Louvain, TF-IDF)"),
-                        ("cluster_topic_tfidf",          "Topics BERTopic (TF-IDF)")]:
-        if col not in df.columns:
+    for m in analysis_record.shown(CFG):
+        if m.column not in df.columns:
             continue
-        if col == "cluster_stance" and not include_stance:
-            continue
-        node_clusters = {i: int(c) for i, c in enumerate(df[col])}
+        column = pd.to_numeric(df[m.column], errors="coerce").tolist()
+        node_clusters = {}
+        for i, r in enumerate(rows):
+            value = column[r] if r is not None else float("nan")
+            node_clusters[i] = int(value) if math.isfinite(value) else -1
         unique_ids    = sorted(set(c for c in node_clusters.values() if c >= 0))
         palette       = {cid: cluster_to_color(cid) for cid in unique_ids}
         palette[-1]   = cluster_to_color(-1)
-        # For topic clustering, use keyword labels in the legend
-        if col == "cluster_topic_tfidf" and topic_labels_tfidf:
-            leg_labels = {str(cid): topic_labels_tfidf.get(str(cid), f"Topic {cid}") for cid in unique_ids}
-            leg_labels["-1"] = topic_labels_tfidf.get("-1", "Noise")
-        elif col == "cluster_topic_ft" and topic_labels_ft:
-            leg_labels = {str(cid): topic_labels_ft.get(str(cid), f"Topic {cid}") for cid in unique_ids}
-            leg_labels["-1"] = topic_labels_ft.get("-1", "Noise")
-        elif col == "cluster_topic" and topic_labels:
-            leg_labels = {str(cid): topic_labels.get(str(cid), f"Topic {cid}") for cid in unique_ids}
+        # A topic column's legend names its topics, from the label file
+        # written beside it.
+        topic_labels = {}
+        if m.labels_key:
+            labels_file = CFG.artifact(m.labels_key)
+            if os.path.exists(labels_file):
+                with open(labels_file, encoding="utf-8") as f:
+                    topic_labels = json.load(f)
+        if topic_labels:
+            leg_labels = {str(cid): topic_labels.get(str(cid), f"Topic {cid}")
+                          for cid in unique_ids}
             leg_labels["-1"] = topic_labels.get("-1", "Noise")
         else:
             leg_labels = {}
-        result[col] = {"label": label, "nodes": node_clusters,
-                       "palette": palette, "leg_labels": leg_labels}
-        print(f"  {label}: {len(unique_ids)} clusters")
+        result[m.column] = {"label": m.label, "nodes": node_clusters,
+                            "palette": palette, "leg_labels": leg_labels}
+        print(f"  {m.label}: {len(unique_ids)} clusters")
     return result
 
 
@@ -501,8 +524,54 @@ def omit(what: str, reason: str):
     return [], 0, reason
 
 
-def build_keyword_edges(n_nodes):
+def keyword_sets(rows, fieldnames, table_ids):
+    """``(sets, None)`` — each node's keyphrase set, in node order — or
+    ``(None, problem)``.
+
+    The keyphrase table is joined to the nodes on ``paper_id``, never by row,
+    and only when it describes exactly the index's papers: a paper missing or
+    extra, an identifier on two rows, or a table or index without identifiers
+    would pair one paper's keyphrases with another paper's node.
+    """
+    col = paper_identity.ID_COLUMN
+    if not table_ids:
+        return None, (f"the index carries no verified {col} for every row, so "
+                      f"{KEYWORDS_FILE} cannot be joined to its nodes — run "
+                      "migrate_identity.py")
+    if col not in (fieldnames or []):
+        return None, f"{KEYWORDS_FILE} has no {col} column"
+    ids = [str(row.get(col) or "").strip() for row in rows]
+    blank = sum(1 for pid in ids if not pid)
+    if blank:
+        return None, f"{KEYWORDS_FILE} has {blank} row(s) with no {col}"
+    duplicated = sorted(pid for pid, n in Counter(ids).items() if n > 1)
+    if duplicated:
+        return None, (f"{KEYWORDS_FILE} holds {col} "
+                      f"{', '.join(duplicated[:5])} on more than one row")
+    held, wanted = set(ids), set(table_ids)
+    missing = [pid for pid in table_ids if pid not in held]
+    extra = [pid for pid in ids if pid not in wanted]
+    if missing or extra:
+        parts = []
+        if missing:
+            parts.append(f"{len(missing)} paper(s) of the index are missing "
+                         f"from it (first {missing[0]})")
+        if extra:
+            parts.append(f"{len(extra)} paper(s) in it are not in the index "
+                         f"(first {extra[0]})")
+        return None, f"{KEYWORDS_FILE} is not this corpus: " + "; ".join(parts)
+    by_id = {pid: set(k.strip().lower()
+                      for k in (row.get("keywords") or "").split(";") if k.strip())
+             for pid, row in zip(ids, rows)}
+    return [by_id[pid] for pid in table_ids], None
+
+
+def build_keyword_edges(n_nodes, table_ids):
     """Return ``(edges, max_shared, omission)`` for keyword-overlap edges.
+
+    Keyphrases are joined to nodes on ``paper_id`` (keyword_sets); a table
+    that does not describe exactly the index's papers omits the mode, saying
+    why and that extract_keywords.py rebuilds it.
 
     The pool is built by comparing every pair of papers' keyword sets — an
     O(N^2) loop this story is explicitly not allowed to fix, only to gate.  So
@@ -525,11 +594,12 @@ def build_keyword_edges(n_nodes):
                     f"({QUADRATIC_MAX_NODES}), which would be "
                     f"{n_nodes * (n_nodes - 1) // 2:,} comparisons")
     with open(KEYWORDS_FILE, encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
-    kw_sets = [
-        set(k.strip().lower() for k in (row.get("keywords") or "").split(";") if k.strip())
-        for row in rows
-    ]
+        reader = csv.DictReader(f)
+        rows = list(reader)
+        fieldnames = reader.fieldnames
+    kw_sets, problem = keyword_sets(rows, fieldnames, table_ids)
+    if problem:
+        return omit("keywords", f"{problem} (run extract_keywords.py)")
     edges = []
     for i in range(len(kw_sets)):
         for j in range(i + 1, len(kw_sets)):
@@ -550,12 +620,15 @@ def build_keyword_edges(n_nodes):
     return edges, max_shared, None
 
 
-def build_coupling_edges(n_nodes):
+def build_coupling_edges(n_nodes, table_ids):
     """Return ``(edges, max_coupling, omission)`` from the coupling matrix.
 
     Sparse, so cheap to load — but nothing bounds how many pairs share a
     reference, so it is gated on the same node count as the keyword pool and
-    on the embed budget.
+    on the embed budget.  Its row and column indices become node ids, so the
+    matrix must first pass the alignment guard against the index's
+    identifiers: an unrecorded, resized or reordered matrix is omitted with
+    the guard's own problems.
     """
     print("Loading bibliographic coupling edges…")
     if not os.path.exists(COUPLING_FILE):
@@ -567,6 +640,16 @@ def build_coupling_edges(n_nodes):
                     f"the coupling pool is bounded by nothing but the corpus's "
                     f"own citations — {n_nodes} papers is above "
                     f"[viewer].quadratic_max_nodes ({QUADRATIC_MAX_NODES})")
+    if not table_ids:
+        return omit("coupling", f"the index carries no verified "
+                                f"{paper_identity.ID_COLUMN} for every row, so "
+                                f"{COUPLING_FILE} cannot be proven to describe "
+                                "its nodes — run migrate_identity.py")
+    check = alignment.check_artifact(CFG, "coupling_npz",
+                                     "[artifacts].coupling_npz", table_ids)
+    if check.failed:
+        return omit("coupling", f"{COUPLING_FILE} is not aligned with the "
+                                "index: " + "; ".join(check.problems))
     import scipy.sparse as sp
     mat = sp.load_npz(COUPLING_FILE).tocoo()
     # Count the pairs, not half the stored entries: nnz // 2 is only the pair
@@ -750,7 +833,7 @@ def main():
     # source is opened and the page below carries none of it.
     annotation_on = annotation.enabled(CFG)
     ann = load_annotations(paper_ids) if annotation_on else None
-    cluster_data = load_cluster_data(include_stance=annotation_on)
+    cluster_data = load_cluster_data(table_ids)
 
     n_nodes = len(index)
     # Why a mode is not on the toolbar.  Collected as the pools are built and
@@ -777,10 +860,10 @@ def main():
                                 f"[spaces.semantic].viewer_min ({SIM_PRECOMPUTE_MIN})")
     else:
         omit("semantic", unavailable["semantic"])
-    kw_edges, max_shared, kw_omission = build_keyword_edges(n_nodes)
+    kw_edges, max_shared, kw_omission = build_keyword_edges(n_nodes, table_ids)
     if kw_omission:
         omissions["kw"] = kw_omission
-    cp_edges, max_coupling, cp_omission = build_coupling_edges(n_nodes)
+    cp_edges, max_coupling, cp_omission = build_coupling_edges(n_nodes, table_ids)
     if cp_omission:
         omissions["cp"] = cp_omission
 

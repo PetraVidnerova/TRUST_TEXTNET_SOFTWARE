@@ -442,6 +442,72 @@ def test_a_non_integer_year_bound_is_refused(workdir):
     assert "[viewer].year_max" in str(exc.value)
 
 
+def test_an_inverted_year_range_is_refused_naming_both_keys(workdir):
+    write_config(workdir, MINIMAL_CONFIG + """
+        [viewer]
+        year_min = 2020
+        year_max = 2010
+        """)
+    with pytest.raises(ConfigError) as exc:
+        load_config(argv=[])
+    assert "[viewer].year_min" in str(exc.value)
+    assert "[viewer].year_max" in str(exc.value)
+
+
+def test_equal_year_bounds_pin_a_single_year_corpus(workdir):
+    write_config(workdir, MINIMAL_CONFIG + """
+        [viewer]
+        year_min = 2015
+        year_max = 2015
+        """)
+    cfg = load_config(argv=[])
+    assert corpus_config.year_range(cfg, ["2015"]) == (2015, 2015)
+
+
+# ── Space knobs: refused at load, not mid-run ────────────────────────────────
+
+@pytest.mark.parametrize("space,body,key", [
+    ("semantic", 'threshold = "high"', "threshold"),
+    ("lexical", "threshold = true", "threshold"),
+    ("lexical", "viewer_min = nan", "viewer_min"),
+    ("finetuned", "viewer_min = inf", "viewer_min"),
+    ("semantic", "viewer_default = -inf", "viewer_default"),
+    ("semantic", 'viewer_default = "0.93"', "viewer_default"),
+    ("lexical", 'viewer_steps = "0.1, 0.2"', "viewer_steps"),
+    ("semantic", "viewer_steps = 0.93", "viewer_steps"),
+    ("finetuned", 'viewer_steps = [0.92, "0.95"]', "viewer_steps"),
+    ("semantic", "viewer_steps = [0.92, inf]", "viewer_steps"),
+])
+def test_a_bad_space_knob_is_refused_naming_the_key(workdir, space, body, key):
+    write_config(workdir, MINIMAL_CONFIG + f"""
+        [spaces.{space}]
+        {body}
+        """)
+    with pytest.raises(ConfigError) as exc:
+        load_config(argv=[])
+    assert f"[spaces.{space}].{key}" in str(exc.value)
+
+
+def test_integer_space_knobs_are_numbers_too(workdir):
+    write_config(workdir, MINIMAL_CONFIG + """
+        [spaces.lexical]
+        threshold = 0
+        viewer_steps = [0, 0.1, 1]
+        """)
+    cfg = load_config(argv=[])
+    assert cfg.get("spaces.lexical.viewer_steps") == [0, 0.1, 1]
+
+
+# ── regenerate.sh stops at the first failing stage ───────────────────────────
+
+def test_regenerate_sh_stops_on_the_first_failure():
+    lines = (REPO_ROOT / "regenerate.sh").read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "#!/usr/bin/env bash"
+    code = [line.strip() for line in lines[1:]
+            if line.strip() and not line.strip().startswith("#")]
+    assert code[0] == "set -euo pipefail", "set -e must precede every stage"
+
+
 # ── Config names a corpus ────────────────────────────────────────────────────
 
 def test_field_mapping_drives_ingest(workdir):

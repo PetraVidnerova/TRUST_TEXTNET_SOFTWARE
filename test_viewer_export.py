@@ -141,6 +141,8 @@ def build_corpus(root: Path, n: int, *, config: str = "", d: int = 12,
         upper = sp.triu(upper.tocsr(), k=1)
         sp.save_npz(root / "Synthetic_coupling.npz",
                     (upper + upper.T).tocsr().astype(np.int32))
+        # The viewer takes the matrix through the alignment guard too.
+        alignment.write_build_record(cfg, "coupling_npz", ids, source="test")
     return root / "corpus.toml"
 
 
@@ -947,3 +949,187 @@ def test_annotation_overlay_colours_nodes_and_fills_the_panel(tmp_path):
     assert "Beta holds. / Beta fails." in panel
     assert ">supports</span>" in panel and ">opposes</span>" in panel
     assert "why 0" in panel
+
+
+# ── joins on paper_id, never by row (story 9c) ───────────────────────────────
+
+def _read_csv(path: Path) -> tuple[list[str], list[dict]]:
+    with open(path, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        return list(reader.fieldnames), list(reader)
+
+
+def _write_csv(path: Path, fields: list[str], rows: list[dict]) -> None:
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+KEYWORDS = "Synthetic_keywords.csv"
+
+
+def test_reordered_keywords_give_the_same_keyword_edges(tmp_path):
+    page = exported(tmp_path, 40, keywords=True)
+    straight = page.pools["kw"]["edges"]
+    assert straight
+
+    fields, rows = _read_csv(tmp_path / KEYWORDS)
+    order = np.random.default_rng(3).permutation(len(rows))
+    _write_csv(tmp_path / KEYWORDS, fields, [rows[i] for i in order])
+    export(tmp_path)
+    assert Page(tmp_path / "graph.html").pools["kw"]["edges"] == straight
+
+
+def _drop_last(fields, rows):
+    return fields, rows[:-1]
+
+
+def _add_stranger(fields, rows):
+    return fields, rows + [{**rows[0], paper_identity.ID_COLUMN: "P99999"}]
+
+
+def _duplicate(fields, rows):
+    rows[1] = {**rows[1], paper_identity.ID_COLUMN: rows[0][paper_identity.ID_COLUMN]}
+    return fields, rows
+
+
+def _no_id_column(fields, rows):
+    return [f for f in fields if f != paper_identity.ID_COLUMN], rows
+
+
+@pytest.mark.parametrize("damage,problem", [
+    (_drop_last, "missing from it"),
+    (_add_stranger, "not in the index"),
+    (_duplicate, "more than one row"),
+    (_no_id_column, f"no {paper_identity.ID_COLUMN} column"),
+])
+def test_keywords_that_are_not_this_corpus_omit_the_mode(tmp_path, damage, problem):
+    build_corpus(tmp_path, 40, keywords=True)
+    fields, rows = damage(*_read_csv(tmp_path / KEYWORDS))
+    _write_csv(tmp_path / KEYWORDS, fields, rows)
+    result = export(tmp_path)                         # exit 0: a mode, not a run
+    page = Page(tmp_path / "graph.html")
+    assert "kw" not in page.pools
+    assert problem in page.notes["kw"]
+    assert "extract_keywords.py" in page.notes["kw"]
+    assert page.notes["kw"] in result.stdout
+
+
+def test_keywords_cannot_be_joined_to_an_index_without_identifiers(tmp_path):
+    """No verified index ids: no join, and the reason says so."""
+    build_corpus(tmp_path, 4, keywords=True)
+    probe = ("import export_html\n"
+             "sets, problem = export_html.keyword_sets("
+             "[{'paper_id': 'P00000', 'keywords': 'a'}], ['paper_id', 'keywords'], [])\n"
+             "print(sets is None, problem)\n")
+    result = subprocess.run(
+        [sys.executable, "-c", probe, "--config", "corpus.toml"], cwd=tmp_path,
+        capture_output=True, text=True,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.startswith("True ")
+    assert "no verified paper_id" in result.stdout
+
+
+def _coupling_unrecorded(root, cfg, ids):
+    os.remove(cfg.artifact("coupling_record"))
+
+
+def _coupling_other_order(root, cfg, ids):
+    alignment.write_build_record(cfg, "coupling_npz", list(reversed(ids)),
+                                 source="test")
+
+
+def _coupling_other_size(root, cfg, ids):
+    n = len(ids) + 1
+    upper = sp.triu(sp.random(n, n, density=0.2, format="csr", random_state=1), k=1)
+    upper.data = np.rint(upper.data * 9 + 1)
+    sp.save_npz(root / "Synthetic_coupling.npz", (upper + upper.T).tocsr().astype(np.int32))
+    alignment.write_build_record(cfg, "coupling_npz", ids + ["P99999"], source="test")
+
+
+@pytest.mark.parametrize("damage,problem", [
+    (_coupling_unrecorded, "no build record"),
+    (_coupling_other_order, "order differs"),
+    (_coupling_other_size, "row count differs"),
+])
+def test_a_stale_coupling_matrix_omits_the_mode(tmp_path, damage, problem):
+    build_corpus(tmp_path, 40, coupling=True)
+    cfg = load_config(tmp_path / "corpus.toml")
+    damage(tmp_path, cfg, [f"P{i:05d}" for i in range(40)])
+    result = export(tmp_path)
+    page = Page(tmp_path / "graph.html")
+    assert "cp" not in page.pools
+    assert problem in page.notes["cp"]
+    assert page.notes["cp"] in result.stdout
+
+
+def _write_clusters(root: Path, n: int, *, absent=(), blank=()) -> None:
+    rows = [{paper_identity.ID_COLUMN: f"P{i:05d}",
+             "cluster_embeddings": "" if i in blank else str(i % 4),
+             "cluster_tfidf": str(i % 3)}
+            for i in range(n) if i not in absent]
+    order = np.random.default_rng(9).permutation(len(rows))
+    _write_csv(root / "Synthetic_clusters.csv",
+               [paper_identity.ID_COLUMN, "cluster_embeddings", "cluster_tfidf"],
+               [rows[i] for i in order])
+
+
+def test_cluster_colours_follow_paper_id_not_row(tmp_path):
+    """Shuffled table, a paper absent, a blank cell: joined on paper_id."""
+    n = 20
+    build_corpus(tmp_path, n)
+    _write_clusters(tmp_path, n, absent={5}, blank={7})
+    export(tmp_path)
+    data = _const(Path(tmp_path / "graph.html").read_text(encoding="utf-8"),
+                  "CLUSTER_DATA")
+    nodes = data["cluster_embeddings"]["nodes"]
+    expected = {str(i): (-1 if i in (5, 7) else i % 4) for i in range(n)}
+    assert nodes == expected
+    # The pages' labels, from the registry.
+    assert data["cluster_embeddings"]["label"] == "Embeddings (HDBSCAN)"
+    assert data["cluster_tfidf"]["label"] == "TF-IDF (HDBSCAN)"
+
+
+def test_a_disabled_spaces_stale_cluster_column_is_not_offered(tmp_path):
+    n = 20
+    build_corpus(tmp_path, n, config="[spaces.lexical]\nenabled = false\n")
+    _write_clusters(tmp_path, n)
+    export(tmp_path)
+    data = _const(Path(tmp_path / "graph.html").read_text(encoding="utf-8"),
+                  "CLUSTER_DATA")
+    assert "cluster_tfidf" not in data
+    assert "cluster_embeddings" in data
+
+
+def test_a_topic_legend_comes_from_its_label_file(tmp_path):
+    n = 12
+    build_corpus(tmp_path, n)
+    rows = [{paper_identity.ID_COLUMN: f"P{i:05d}",
+             "cluster_topic_tfidf": str(i % 3 - 1)} for i in range(n)]
+    _write_csv(tmp_path / "Synthetic_clusters.csv",
+               [paper_identity.ID_COLUMN, "cluster_topic_tfidf"], rows)
+    labels = {"-1": "Outliers", "0": "minds_machines", "1": "ethics_rights"}
+    cfg = load_config(tmp_path / "corpus.toml")
+    Path(cfg.artifact("topic_labels_lexical")).write_text(json.dumps(labels),
+                                                          encoding="utf-8")
+    export(tmp_path)
+    data = _const(Path(tmp_path / "graph.html").read_text(encoding="utf-8"),
+                  "CLUSTER_DATA")
+    assert data["cluster_topic_tfidf"]["leg_labels"] == labels
+
+
+def test_a_duplicated_cluster_paper_id_disables_cluster_colouring(tmp_path):
+    n = 12
+    build_corpus(tmp_path, n)
+    rows = [{paper_identity.ID_COLUMN: f"P{i:05d}", "cluster_embeddings": str(i % 2)}
+            for i in range(n)]
+    rows[1][paper_identity.ID_COLUMN] = rows[0][paper_identity.ID_COLUMN]
+    _write_csv(tmp_path / "Synthetic_clusters.csv",
+               [paper_identity.ID_COLUMN, "cluster_embeddings"], rows)
+    result = export(tmp_path)
+    data = _const(Path(tmp_path / "graph.html").read_text(encoding="utf-8"),
+                  "CLUSTER_DATA")
+    assert data == {}
+    assert "cluster colouring disabled" in result.stdout
