@@ -98,8 +98,36 @@ def load_cfg(root: Path):
     return corpus_config.load_config(root / "corpus.toml")
 
 
+# A corpus that sets nothing but what it must (its source and field mapping),
+# so every method setting it resolves is a framework default.  There is no
+# configuration-free run to take defaults from any more.
+PLAIN_CONFIG = """
+[source]
+path = "export.csv"
+
+[source.fields]
+key      = "Key"
+authors  = "Author"
+year     = "Publication Year"
+title    = "Title"
+journal  = "Publication Title"
+volume   = "Volume"
+issue    = "Issue"
+pages    = "Pages"
+doi      = "DOI"
+url      = "Url"
+abstract = "Abstract Note"
+"""
+
+
+def plain_cfg(directory: Path):
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "plain.toml").write_text(PLAIN_CONFIG, encoding="utf-8")
+    return corpus_config.load_config(directory / "plain.toml")
+
+
 def index_ids(root: Path) -> list[str]:
-    return [row[ID] for row in read_csv(derived(root, "specter2_index.csv"))]
+    return [row[ID] for row in read_csv(derived(root, "Mini_semantic_index.csv"))]
 
 
 def toy_coupling(n: int) -> sp.csr_matrix:
@@ -116,13 +144,13 @@ def _compare_built(_built, tmp_path_factory):
     configure(root)
     cfg = load_cfg(root)
     ids = index_ids(root)
-    lexical = np.load(derived(root, "tfidf_embeddings.npy"))
+    lexical = np.load(derived(root, "Mini_lexical_embeddings.npy"))
     # Every space gets its own array, so a test can tell which feeds which column.
     rng = np.random.default_rng(5)
-    np.save(derived(root, "specter2_embeddings.npy"),
+    np.save(derived(root, "Mini_semantic_embeddings.npy"),
             (lexical + 0.02 * rng.random(lexical.shape)).astype(np.float32))
     alignment.write_build_record(cfg, "semantic_embeddings", ids, source="test")
-    np.save(derived(root, "specter2finetuned_embeddings.npy"),
+    np.save(derived(root, "Mini_finetuned_embeddings.npy"),
             (lexical + 0.01 * rng.random(lexical.shape)).astype(np.float32))
     alignment.write_build_record(cfg, "finetuned_embeddings", ids, source="test")
     sp.save_npz(derived(root, "Mini_coupling.npz"), toy_coupling(len(ids)))
@@ -164,7 +192,7 @@ def test_threshold_is_per_space_and_a_flag_overrides(corpus):
     assert comparison.threshold(cfg, "lexical") == 0.08
     assert comparison.threshold(cfg, "semantic") == 0.08
     assert comparison.threshold(cfg, "semantic", 0.9) == 0.9
-    defaults = corpus_config.load_config(cwd=corpus / "derived")   # no corpus.toml
+    defaults = plain_cfg(corpus / "plain")
     assert comparison.threshold(defaults, "semantic") == 0.94
     assert comparison.threshold(defaults, "lexical") == 0.10
 
@@ -175,7 +203,7 @@ def test_output_path_defaults_under_output_dir(corpus, monkeypatch):
     assert comparison.output_path(cfg, None, "x.csv") == str(Path("derived") / "x.csv")
     assert comparison.output_path(cfg, "elsewhere/y.csv", "x.csv") == "elsewhere/y.csv"
     monkeypatch.chdir(corpus / "derived")
-    defaults = corpus_config.load_config()
+    defaults = plain_cfg(corpus / "derived")
     assert comparison.output_path(defaults, None, "x.csv") == "x.csv"
 
 
@@ -229,9 +257,9 @@ def test_default_writes_every_column_under_output_dir(corpus, script):
 def raw_inputs(root: Path) -> dict:
     """Column → (its own array or coupling matrix, the array it is scored in)."""
     arrays = {space: np.load(derived(root, name)).astype(np.float32) for space, name in [
-        ("lexical", "tfidf_embeddings.npy"),
-        ("semantic", "specter2_embeddings.npy"),
-        ("finetuned", "specter2finetuned_embeddings.npy")]}
+        ("lexical", "Mini_lexical_embeddings.npy"),
+        ("semantic", "Mini_semantic_embeddings.npy"),
+        ("finetuned", "Mini_finetuned_embeddings.npy")]}
     out = {comparison.label(space): (a, a) for space, a in arrays.items()}
     out["Coupling"] = (sp.load_npz(derived(root, "Mini_coupling.npz")), arrays["semantic"])
     return out
@@ -339,7 +367,7 @@ def test_disabled_space_drops_its_column_with_the_reason(corpus, script):
 
 @pytest.mark.parametrize("script", ["compare_knn.py", "compare_three_graphs.py"])
 def test_unbuilt_space_drops_its_column_naming_the_build_step(corpus, script):
-    derived(corpus, "specter2finetuned_embeddings.npy").unlink()
+    derived(corpus, "Mini_finetuned_embeddings.npy").unlink()
     result = run(script, *SCRIPT_ARGS[script], cwd=corpus)
     _assert_omitted(corpus, result, script, "Fine-tuned",
                     "[spaces.finetuned] has no array")
@@ -410,7 +438,7 @@ def swap_record_ids(root: Path, name: str) -> None:
 
 @pytest.mark.parametrize("script", SCRIPTS)
 @pytest.mark.parametrize("record", ["Mini_coupling.record.json",
-                                    "specter2finetuned_embeddings.record.json"])
+                                    "Mini_finetuned_embeddings.record.json"])
 def test_diverged_input_is_refused_writing_nothing(corpus, script, record):
     swap_record_ids(corpus, record)
     before = snapshot(corpus)
@@ -420,7 +448,7 @@ def test_diverged_input_is_refused_writing_nothing(corpus, script, record):
 
 
 @pytest.mark.parametrize("record", ["Mini_coupling.record.json",
-                                    "tfidf_embeddings.record.json"])
+                                    "Mini_lexical_embeddings.record.json"])
 def test_unrecorded_input_is_refused_writing_nothing(corpus, record):
     derived(corpus, record).unlink()
     before = snapshot(corpus)
@@ -451,7 +479,7 @@ def test_tfidf_threshold_overrides_lexical_only(corpus):
 @pytest.mark.parametrize("script", SCRIPTS)
 def test_nothing_to_compare_is_refused_naming_the_keys(corpus, script):
     configure(corpus, semantic="enabled = false", finetuned="enabled = false")
-    derived(corpus, "tfidf_embeddings.npy").unlink()
+    derived(corpus, "Mini_lexical_embeddings.npy").unlink()
     derived(corpus, "Mini_coupling.npz").unlink()
     before = snapshot(corpus)
     result = run(script, *SCRIPT_ARGS[script], cwd=corpus, expect=2)
@@ -532,7 +560,7 @@ def table_of(root: Path, name: str) -> pd.DataFrame:
 
 def test_load_restricted_to_named_spaces(corpus, monkeypatch):
     monkeypatch.chdir(corpus)
-    derived(corpus, "tfidf_embeddings.record.json").unlink()   # lexical unguardable
+    derived(corpus, "Mini_lexical_embeddings.record.json").unlink()   # lexical unguardable
     loaded = comparison.load(load_cfg(corpus), coupling=False,
                              spaces=("semantic", "finetuned"), printer=lambda *_: None)
     assert list(loaded.spaces) == ["semantic", "finetuned"]
@@ -549,7 +577,7 @@ def test_load_pair_refuses_a_skipped_member(corpus, monkeypatch, capsys):
 
 
 def test_pair_threshold_and_sweep_range_follow_the_scale(tmp_path):
-    cfg = corpus_config.load_config(cwd=tmp_path)            # no corpus.toml: defaults
+    cfg = plain_cfg(tmp_path)                                # framework defaults
     assert comparison.pair_threshold(cfg, "semantic") == 0.94
     assert comparison.pair_threshold(cfg, "lexical") == 0.10
     assert comparison.pair_threshold(cfg, "finetuned", 0.9, 0.2) == 0.9
@@ -613,9 +641,9 @@ def test_sweep_csv_has_one_threshold_column_per_space(corpus):
 # ── Value parity against the scripts' own functions on raw arrays ───────────
 
 def raw_space(root: Path, space: str) -> np.ndarray:
-    name = {"semantic": "specter2_embeddings.npy",
-            "finetuned": "specter2finetuned_embeddings.npy",
-            "lexical": "tfidf_embeddings.npy"}[space]
+    name = {"semantic": "Mini_semantic_embeddings.npy",
+            "finetuned": "Mini_finetuned_embeddings.npy",
+            "lexical": "Mini_lexical_embeddings.npy"}[space]
     return np.load(derived(root, name)).astype(np.float32)
 
 
@@ -760,7 +788,7 @@ def test_disabled_member_is_refused_writing_nothing(corpus, script):
 
 @pytest.mark.parametrize("script", PAIR_SCRIPTS)
 def test_unbuilt_member_is_refused_naming_the_build_step(corpus, script):
-    derived(corpus, "specter2finetuned_embeddings.npy").unlink()
+    derived(corpus, "Mini_finetuned_embeddings.npy").unlink()
     before = snapshot(corpus)
     result = run(script, *PAIR_ARGS[script], cwd=corpus, expect=2)
     assert "[spaces.finetuned] has no array" in result.stderr
@@ -770,7 +798,7 @@ def test_unbuilt_member_is_refused_naming_the_build_step(corpus, script):
 
 def test_unrequested_space_is_not_guarded(corpus):
     """Only the two named spaces are guarded: a broken lexical space is ignored."""
-    swap_record_ids(corpus, "tfidf_embeddings.record.json")
+    swap_record_ids(corpus, "Mini_lexical_embeddings.record.json")
     run("compare_communities.py", cwd=corpus)
 
 
@@ -778,7 +806,7 @@ def test_unrequested_space_is_not_guarded(corpus):
 
 @pytest.mark.parametrize("script", PAIR_SCRIPTS)
 def test_diverged_member_is_refused_writing_nothing(corpus, script):
-    swap_record_ids(corpus, "specter2finetuned_embeddings.record.json")
+    swap_record_ids(corpus, "Mini_finetuned_embeddings.record.json")
     before = snapshot(corpus)
     result = run(script, *PAIR_ARGS[script], cwd=corpus, expect=2)
     assert "order differs" in result.stderr
@@ -788,7 +816,7 @@ def test_diverged_member_is_refused_writing_nothing(corpus, script):
 
 @pytest.mark.parametrize("script", ["compare_nodes.py", "plot_lcc_vs_threshold.py"])
 def test_unrecorded_member_is_refused_writing_nothing(corpus, script):
-    derived(corpus, "specter2_embeddings.record.json").unlink()
+    derived(corpus, "Mini_semantic_embeddings.record.json").unlink()
     before = snapshot(corpus)
     result = run(script, *PAIR_ARGS[script], cwd=corpus, expect=2)
     assert "no build record" in result.stderr

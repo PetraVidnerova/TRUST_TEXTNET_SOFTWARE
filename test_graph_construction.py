@@ -253,7 +253,8 @@ MEMORY_BOUND_MB = {"threshold": 120, "knn": 330}
 
 @pytest.mark.parametrize("strategy", ["threshold", "knn"])
 def test_ten_thousand_rows_never_allocates_an_n_by_n_array(strategy, tmp_path):
-    cfg = load_config(cwd=tmp_path)                 # the shipped defaults
+    write_config(tmp_path)                          # the shipped defaults
+    cfg = load_config(cwd=tmp_path)
     space = "semantic" if strategy == "threshold" else "lexical"
     if strategy == "knn":
         write_config(tmp_path, '[spaces.lexical]\nstrategy = "knn"\n')
@@ -300,6 +301,7 @@ def test_knn_bounds_the_edge_count_at_ten_thousand_rows():
 
 def test_defaults_reproduce_todays_threshold_graphs(tmp_path):
     """Unconfigured, every space still builds the graph it built before."""
+    write_config(tmp_path)
     cfg = load_config(cwd=tmp_path)
     emb = rows(120, d=16, seed=10)
     for space in corpus_config.SPACE_NAMES:
@@ -314,6 +316,7 @@ def test_defaults_reproduce_todays_threshold_graphs(tmp_path):
 
 def test_a_caller_supplied_threshold_wins_over_the_spaces_own(tmp_path):
     """The viewer precomputes at `viewer_min`, not at `threshold`."""
+    write_config(tmp_path)
     cfg = load_config(cwd=tmp_path)
     emb = rows(60, d=16, seed=11)
     viewer_min = float(cfg.get("spaces.semantic.viewer_min"))
@@ -387,6 +390,7 @@ def test_a_refused_configuration_exits_two(tmp_path, body):
 
 
 def test_an_unknown_space_is_refused(tmp_path):
+    write_config(tmp_path)
     cfg = load_config(cwd=tmp_path)
     for call in (gc.strategy_for, gc.block_for, gc.knn_k_for):
         with pytest.raises(ConfigError):

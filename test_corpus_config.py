@@ -3,7 +3,11 @@ Tests for the corpus configuration resolver.
 
 Covers the I/O and edge-case matrix of story 1:
 
-  * no config present          → ARTCON defaults, today's exact filenames
+  * no config present          → refused, naming corpus.toml / --config /
+                                 CORPUS_CONFIG; there is no fallback corpus
+  * artcon.toml                → resolves exactly what the pre-9b built-in
+                                 defaults resolved (frozen snapshot below)
+  * neutral corpus             → prefix-namespaced, space-named artifacts
   * config names a corpus      → artifacts under that corpus's output directory
   * malformed config           → refuses, naming the file and the parse error
   * required key missing       → refuses, naming the missing key
@@ -24,32 +28,203 @@ import pytest
 import corpus_config
 from corpus_config import ConfigError, load_config
 
-# The filenames the pipeline used before configuration existed.  If any of these
-# changes, an existing ARTCON working tree silently stops finding its data.
-LEGACY_ARTCON_ARTIFACTS = {
-    "source_with_abstracts": "ArtCon_from_zotero_abstracts.csv",
-    "canonical": "ArtCon.csv",
-    "openalex": "ArtCon_openalex.csv",
-    "keywords": "ArtCon_keywords.csv",
-    "clusters": "ArtCon_clusters.csv",
-    "references": "ArtCon_references.csv",
-    "coupling_npz": "ArtCon_coupling.npz",
-    "coupling_csv": "ArtCon_coupling.csv",
-    "annotations": "ArtCon_theses.csv",
-    "semantic_embeddings": "specter2_embeddings.npy",
-    "finetuned_embeddings": "specter2finetuned_embeddings.npy",
-    "lexical_embeddings": "tfidf_embeddings.npy",
-    "index": "specter2_index.csv",
-    "lexical_index": "tfidf_index.csv",
-    "topic_labels": "topic_labels.json",
-    "topic_labels_ft": "topic_labels_ft.json",
-    "topic_labels_lexical": "topic_labels_tfidf.json",
-    "adapter_dir": "finnedtuned_model",
-    "adapter_out_dir": "specter2_finetuned",
-    "graph_html": "graph.html",
-    "paper_pages_dir": "papers",
-    "viewer_entry": "index.html",
-}
+REPO_ROOT = Path(__file__).resolve().parent
+ARTCON_TOML = REPO_ROOT / "artcon.toml"
+
+# ── Frozen snapshot: what ARTCON resolved to before story 9b ─────────────────
+#
+# Taken from load_config("artcon.toml") at the pre-9b baseline, when the
+# built-in defaults *were* ARTCON.  The defaults are now corpus-neutral, so
+# artcon.toml alone must reproduce every one of these values; if any drifts, an
+# existing ARTCON working tree silently stops finding its data.
+#
+# Every artifact path, resolved from the repository root:
+PRE_9B_ARTCON_ARTIFACTS = {'adapter_dir': 'finnedtuned_model',
+ 'adapter_out_dir': 'specter2_finetuned',
+ 'annotations': 'ArtCon_theses.csv',
+ 'canonical': 'ArtCon.csv',
+ 'clusters': 'ArtCon_clusters.csv',
+ 'clusters_record': 'ArtCon_clusters.record.json',
+ 'coupling_csv': 'ArtCon_coupling.csv',
+ 'coupling_npz': 'ArtCon_coupling.npz',
+ 'coupling_record': 'ArtCon_coupling.record.json',
+ 'finetuned_embeddings': 'specter2finetuned_embeddings.npy',
+ 'finetuned_record': 'specter2finetuned_embeddings.record.json',
+ 'gexf_finetuned': 'ArtCon_graph_ft.gexf',
+ 'gexf_lexical': 'ArtCon_graph_tfidf.gexf',
+ 'gexf_semantic': 'ArtCon_graph.gexf',
+ 'graph_html': 'graph.html',
+ 'index': 'specter2_index.csv',
+ 'keyword_graph_html': 'keyword_graph.html',
+ 'keywords': 'ArtCon_keywords.csv',
+ 'layout_finetuned': 'ArtCon_layout_ft.csv',
+ 'layout_lexical': 'ArtCon_layout_tfidf.csv',
+ 'layout_semantic': 'ArtCon_layout.csv',
+ 'lexical_embeddings': 'tfidf_embeddings.npy',
+ 'lexical_index': 'tfidf_index.csv',
+ 'lexical_record': 'tfidf_embeddings.record.json',
+ 'openalex': 'ArtCon_openalex.csv',
+ 'paper_pages_dir': 'papers',
+ 'references': 'ArtCon_references.csv',
+ 'resolved_config': 'corpus.resolved.json',
+ 'semantic_embeddings': 'specter2_embeddings.npy',
+ 'semantic_record': 'specter2_embeddings.record.json',
+ 'source_with_abstracts': 'ArtCon_from_zotero_abstracts.csv',
+ 'timeline_html': 'timeline.html',
+ 'topic_labels': 'topic_labels.json',
+ 'topic_labels_ft': 'topic_labels_ft.json',
+ 'topic_labels_lexical': 'topic_labels_tfidf.json',
+ 'viewer_entry': 'index.html'}
+
+# Every resolved setting (the configuration minus its [artifacts] table, which
+# is how the paths above are now reached rather than a setting of its own):
+PRE_9B_ARTCON_SETTINGS = {'annotation': {'claims': [{'con': 'Currently, artificial consciousness is not '
+                                   'possible.',
+                            'key': 'current_possibility',
+                            'label': 'Currently possible?',
+                            'pro': 'Artificial consciousness is currently possible.',
+                            'topic': 'whether artificial consciousness is currently '
+                                     'possible'},
+                           {'con': 'In principle, artificial consciousness is not '
+                                   'possible.',
+                            'key': 'future_possibility',
+                            'label': 'Future possibility?',
+                            'pro': 'Artificial consciousness will be possible in the '
+                                   'future.',
+                            'topic': 'whether artificial consciousness will ever be '
+                                     'possible'},
+                           {'con': 'Functionalism about consciousness is false.',
+                            'key': 'functionalism',
+                            'label': 'Functionalism?',
+                            'pro': 'Functionalism about consciousness is correct.',
+                            'topic': 'whether functionalism about consciousness is '
+                                     'correct'},
+                           {'con': 'Computational functionalism about consciousness is '
+                                   'false.',
+                            'key': 'computational_functionalism',
+                            'label': 'Computational functionalism?',
+                            'pro': 'Computational functionalism about consciousness is '
+                                   'correct.',
+                            'topic': 'whether computational functionalism about '
+                                     'consciousness is correct'},
+                           {'con': 'Biology is not necessary for consciousness.',
+                            'key': 'biology',
+                            'label': 'Biology necessary?',
+                            'pro': 'Biology is necessary for consciousness.',
+                            'topic': 'whether biology is necessary for consciousness'}],
+                'enabled': True,
+                'nli_label': 'NLI',
+                'nli_model': 'cross-encoder/nli-deberta-v3-large',
+                'sources': [{'label': 'Opus',
+                             'name': 'claude',
+                             'path': 'ArtCon_annotations_claude.jsonl'},
+                            {'label': 'Gemini',
+                             'name': 'gemini',
+                             'path': 'ArtCon_annotations_gemini.jsonl'},
+                            {'label': 'Fable',
+                             'name': 'fable',
+                             'path': 'ArtCon_annotations_fable.jsonl'}]},
+ 'clustering': {'hdbscan_min_cluster_size': 30,
+                'hdbscan_min_samples': 2,
+                'hdbscan_stance_min_cluster_size': 15,
+                'louvain_min_shared_keywords': 2,
+                'louvain_seed': 42,
+                'random_state': 42,
+                'umap_min_dist': 0.0,
+                'umap_n_components': 15,
+                'umap_n_neighbors_embeddings': 8,
+                'umap_n_neighbors_keywords': 15,
+                'umap_n_neighbors_lexical': 15},
+ 'corpus': {'name': 'ArtCon', 'output_dir': '.', 'prefix': None, 'slug': None},
+ 'keyphrases': {'batch_size': 16,
+                'min_score': 0.5,
+                'model': 'ml6team/keyphrase-extraction-kbir-inspec'},
+ 'openalex': {'api_key_env': 'OPENALEX_API_KEY',
+              'api_key_file': 'openalex_api_key.txt',
+              'contact': None,
+              'max_retries': 6,
+              'request_delay': 0.1},
+ 'source': {'fields': {'abstract': 'Abstract Note',
+                       'authors': 'Author',
+                       'doi': 'DOI',
+                       'issue': 'Issue',
+                       'journal': 'Publication Title',
+                       'key': 'Key',
+                       'pages': 'Pages',
+                       'title': 'Title',
+                       'url': 'Url',
+                       'volume': 'Volume',
+                       'year': 'Publication Year'},
+            'kind': 'zotero',
+            'path': 'ArtCon_from_zotero.csv'},
+ 'spaces': {'finetuned': {'batch_size': 16,
+                          'block': 1024,
+                          'enabled': True,
+                          'epochs': 3,
+                          'knn_k': 15,
+                          'learning_rate': 2e-05,
+                          'lora_alpha': 32,
+                          'lora_dropout': 0.1,
+                          'lora_rank': 16,
+                          'max_length': 512,
+                          'min_coupling': 2,
+                          'pool': 'cls',
+                          'seed': 42,
+                          'strategy': 'threshold',
+                          'threshold': 0.94,
+                          'viewer_default': 0.93,
+                          'viewer_min': 0.92,
+                          'viewer_steps': [0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98]},
+            'lexical': {'block': 1024,
+                        'enabled': True,
+                        'knn_k': 15,
+                        'max_features': 20000,
+                        'min_df': 2,
+                        'ngram_max': 2,
+                        'strategy': 'threshold',
+                        'threshold': 0.1,
+                        'viewer_default': 0.12,
+                        'viewer_min': 0.08,
+                        'viewer_steps': [0.08, 0.1, 0.12, 0.15, 0.2]},
+            'semantic': {'adapter': 'allenai/specter2',
+                         'base_model': 'allenai/specter2_base',
+                         'batch_size': 16,
+                         'block': 1024,
+                         'enabled': True,
+                         'knn_k': 15,
+                         'max_length': 512,
+                         'strategy': 'threshold',
+                         'threshold': 0.94,
+                         'viewer_default': 0.93,
+                         'viewer_min': 0.92,
+                         'viewer_steps': [0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98]}},
+ 'topics': {'hdbscan_min_cluster_size': 15,
+            'hdbscan_min_samples': 2,
+            'min_df': 2,
+            'ngram_max': 2,
+            'nr_topics': 'auto',
+            'random_state': 42,
+            'umap_min_dist': 0.0,
+            'umap_n_components': 15,
+            'umap_n_neighbors': 8},
+ 'viewer': {'coupling_steps': [2, 3, 5, 10],
+            'keyword_graph_min_cooccurrence': 2,
+            'keyword_graph_min_docs': 3,
+            'keyword_steps': [1, 2, 3],
+            'layout_min_dist': 0.1,
+            'layout_min_nodes': 2000,
+            'layout_n_neighbors': 15,
+            'layout_random_state': 42,
+            'layout_scale': 2000.0,
+            'max_display_edges': 100000,
+            'max_embedded_edges': 1000000,
+            'min_shared_keywords': 2,
+            'min_shared_refs': 3,
+            'quadratic_max_nodes': 2000,
+            'year_max': 2025,
+            'year_min': 1987}}
+
+PRE_9B_ARTCON_IDENTITY = {"name": "ArtCon", "slug": "artcon", "prefix": "ArtCon"}
 
 MINIMAL_CONFIG = """
 [corpus]
@@ -90,35 +265,84 @@ def write_config(directory: Path, body: str, name: str = "corpus.toml") -> Path:
 
 # ── No config present ────────────────────────────────────────────────────────
 
-def test_no_config_uses_artcon_defaults(workdir):
-    cfg = load_config(argv=[])
-    assert cfg.config_path is None
-    assert cfg.name == "ArtCon"
-    assert cfg.prefix == "ArtCon"
-    assert cfg.source_path == "ArtCon_from_zotero.csv"
+def test_no_config_is_refused_naming_every_way_to_give_one(workdir):
+    with pytest.raises(ConfigError) as exc:
+        load_config(argv=[])
+    message = str(exc.value)
+    assert "corpus.toml" in message
+    assert "--config" in message
+    assert "CORPUS_CONFIG" in message
 
 
-def test_no_config_reproduces_every_legacy_filename(workdir):
-    cfg = load_config(argv=[])
-    resolved = {key: cfg.artifact(key) for key in LEGACY_ARTCON_ARTIFACTS}
-    assert resolved == LEGACY_ARTCON_ARTIFACTS
+def test_load_or_exit_refuses_non_zero_when_there_is_no_config(workdir, capsys):
+    with pytest.raises(SystemExit) as exc:
+        corpus_config.load_or_exit()
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "configuration error" in err
+    assert "CORPUS_CONFIG" in err
 
 
-def test_no_config_field_mapping_is_the_zotero_export(workdir):
-    cfg = load_config(argv=[])
-    assert cfg.field("abstract") == "Abstract Note"
-    assert cfg.field("year") == "Publication Year"
-    assert cfg.field("doi") == "DOI"
-    assert cfg.optional_field("key") == "Key"
+def test_no_config_writes_nothing(workdir):
+    with pytest.raises(ConfigError):
+        load_config(argv=[])
+    assert list(workdir.iterdir()) == []
 
 
-def test_every_canonical_field_is_mapped_by_default(workdir):
-    cfg = load_config(argv=[])
-    for field in corpus_config.CANONICAL_FIELDS:
-        assert cfg.field(field)
+# ── ARTCON reproduces itself from artcon.toml ────────────────────────────────
+
+@pytest.fixture
+def artcon(monkeypatch):
+    """artcon.toml, resolved from the repository root as the pipeline runs it."""
+    monkeypatch.chdir(REPO_ROOT)
+    monkeypatch.delenv(corpus_config.CONFIG_ENV_VAR, raising=False)
+    return load_config(ARTCON_TOML, argv=[])
 
 
-# ── Config names a corpus ────────────────────────────────────────────────────
+def test_artcon_toml_resolves_every_pre_9b_artifact_path(artcon):
+    for key, pinned in PRE_9B_ARTCON_ARTIFACTS.items():
+        assert artcon.artifact(key) == pinned, key
+
+
+def test_artcon_toml_resolves_every_pre_9b_setting(artcon):
+    settings = artcon.as_dict()
+    settings.pop("artifacts")
+    assert settings == PRE_9B_ARTCON_SETTINGS
+    assert {"name": artcon.name, "slug": artcon.slug,
+            "prefix": artcon.prefix} == PRE_9B_ARTCON_IDENTITY
+    assert artcon.source_path == "ArtCon_from_zotero.csv"
+
+
+def test_artcon_training_never_writes_over_the_adapter_being_read(artcon):
+    assert artcon.artifact("adapter_dir") != artcon.artifact("adapter_out_dir")
+
+
+# ── Neutral defaults ─────────────────────────────────────────────────────────
+
+NEUTRAL_ARTIFACTS = {
+    "canonical": "Cognition.csv",
+    "semantic_embeddings": "Cognition_semantic_embeddings.npy",
+    "finetuned_embeddings": "Cognition_finetuned_embeddings.npy",
+    "lexical_embeddings": "Cognition_lexical_embeddings.npy",
+    "index": "Cognition_semantic_index.csv",
+    "lexical_index": "Cognition_lexical_index.csv",
+    "semantic_record": "Cognition_semantic_embeddings.record.json",
+    "finetuned_record": "Cognition_finetuned_embeddings.record.json",
+    "lexical_record": "Cognition_lexical_embeddings.record.json",
+    "topic_labels": "Cognition_topic_labels_semantic.json",
+    "topic_labels_ft": "Cognition_topic_labels_finetuned.json",
+    "topic_labels_lexical": "Cognition_topic_labels_lexical.json",
+    "adapter_dir": "Cognition_adapter",
+    "adapter_out_dir": "Cognition_adapter_new",
+    # Unchanged by 9b: the viewer's own names.
+    "graph_html": "graph.html",
+    "paper_pages_dir": "papers",
+    "viewer_entry": "index.html",
+    "timeline_html": "timeline.html",
+    "keyword_graph_html": "keyword_graph.html",
+    "resolved_config": "corpus.resolved.json",
+}
+
 
 def test_configured_corpus_writes_under_its_own_output_dir(workdir):
     write_config(workdir, MINIMAL_CONFIG)
@@ -126,31 +350,99 @@ def test_configured_corpus_writes_under_its_own_output_dir(workdir):
 
     assert cfg.name == "Cognition"
     assert cfg.slug == "cognition"
-    assert cfg.artifact("canonical") == os.path.join("out", "Cognition.csv")
     assert cfg.artifact("clusters") == os.path.join("out", "Cognition_clusters.csv")
-    # Artifacts whose names are not corpus-derived are still namespaced by the
-    # output directory, so two corpora in one tree cannot collide.
-    assert cfg.artifact("semantic_embeddings") == os.path.join(
-        "out", "specter2_embeddings.npy")
-    assert cfg.artifact("index") == os.path.join("out", "specter2_index.csv")
+    resolved = {key: cfg.artifact(key) for key in NEUTRAL_ARTIFACTS}
+    assert resolved == {key: os.path.join("out", name)
+                        for key, name in NEUTRAL_ARTIFACTS.items()}
 
 
 def test_training_never_writes_over_the_adapter_being_read(workdir):
     """finetune_specter2.py writes adapter_out_dir; embed_specter2.py --finetuned
     reads adapter_dir. Collapsing them destroys a trained adapter on the next run."""
+    write_config(workdir, MINIMAL_CONFIG)
     cfg = load_config(argv=[])
     assert cfg.artifact("adapter_dir") != cfg.artifact("adapter_out_dir")
-    assert cfg.artifact("adapter_dir") == "finnedtuned_model"
-    assert cfg.artifact("adapter_out_dir") == "specter2_finetuned"
 
 
 def test_configured_corpus_reads_no_artcon_artifact(workdir):
     write_config(workdir, MINIMAL_CONFIG)
     cfg = load_config(argv=[])
 
-    paths = [cfg.source_path] + [cfg.artifact(k) for k in LEGACY_ARTCON_ARTIFACTS]
-    assert not [p for p in paths if "ArtCon" in p]
+    paths = [cfg.source_path] + [cfg.artifact(k) for k in corpus_config.ARTIFACT_TEMPLATES]
+    for needle in ("artcon", "specter2", "finnedtuned"):
+        assert not [p for p in paths if needle in p.lower()], needle
 
+
+def test_unnamed_corpus_gets_a_neutral_name(workdir):
+    write_config(workdir, MINIMAL_CONFIG.replace('name = "Cognition"\n', ""))
+    cfg = load_config(argv=[])
+    assert cfg.name == corpus_config.DEFAULT_CORPUS_NAME
+    assert cfg.artifact("index") == os.path.join(
+        "out", f"{corpus_config.DEFAULT_CORPUS_NAME}_semantic_index.csv")
+
+
+def test_defaults_carry_no_source_mapping_or_year_range():
+    """What a corpus *is* comes from its file; the defaults describe none."""
+    assert corpus_config.DEFAULTS["source"]["path"] is None
+    assert corpus_config.DEFAULTS["source"]["fields"] == {}
+    assert corpus_config.DEFAULTS["viewer"]["year_min"] is None
+    assert corpus_config.DEFAULTS["viewer"]["year_max"] is None
+    flat = repr(corpus_config.DEFAULTS) + repr(corpus_config.ARTIFACT_TEMPLATES)
+    for needle in ("artcon", "specter2_emb", "specter2_index", "specter2finetuned",
+                   "tfidf_", "finnedtuned", "1987", "2025", "abstract note",
+                   "publication year"):
+        assert needle not in flat.lower(), needle
+
+
+def test_a_config_without_a_field_mapping_is_refused(workdir):
+    write_config(workdir, """
+        [source]
+        path = "export.csv"
+        """)
+    with pytest.raises(ConfigError) as exc:
+        load_config(argv=[])
+    for field in ("key", "title", "abstract", "year"):
+        assert f"[source.fields].{field}" in str(exc.value)
+
+
+# ── Year range: configured, or the corpus's own ──────────────────────────────
+
+def test_unset_years_are_derived_from_the_corpus(workdir):
+    write_config(workdir, MINIMAL_CONFIG)
+    cfg = load_config(argv=[])
+    assert cfg.get("viewer.year_min") is None
+    assert corpus_config.year_range(cfg, ["2003", "", "1998", None, "2011.0",
+                                          "n.d."]) == (1998, 2011)
+
+
+def test_configured_years_win_bound_by_bound(workdir):
+    write_config(workdir, MINIMAL_CONFIG + """
+        [viewer]
+        year_min = 1990
+        """)
+    cfg = load_config(argv=[])
+    assert corpus_config.year_range(cfg, ["2003", "1998", "2011"]) == (1990, 2011)
+
+
+def test_a_corpus_with_no_years_gets_a_one_year_span(workdir):
+    write_config(workdir, MINIMAL_CONFIG)
+    cfg = load_config(argv=[])
+    low, high = corpus_config.year_range(cfg, ["", None, "undated"])
+    assert low == high
+    assert corpus_config.year_range(cfg, []) == (low, high)
+
+
+def test_a_non_integer_year_bound_is_refused(workdir):
+    write_config(workdir, MINIMAL_CONFIG + """
+        [viewer]
+        year_max = "2025"
+        """)
+    with pytest.raises(ConfigError) as exc:
+        load_config(argv=[])
+    assert "[viewer].year_max" in str(exc.value)
+
+
+# ── Config names a corpus ────────────────────────────────────────────────────
 
 def test_field_mapping_drives_ingest(workdir):
     write_config(workdir, MINIMAL_CONFIG)
@@ -211,6 +503,7 @@ def test_missing_explicit_config_file_is_an_error(workdir):
 
 
 def test_unknown_artifact_key_is_an_error(workdir):
+    write_config(workdir, MINIMAL_CONFIG)
     cfg = load_config(argv=[])
     with pytest.raises(ConfigError):
         cfg.artifact("no_such_artifact")
@@ -280,6 +573,7 @@ def test_incomplete_field_mapping_names_the_missing_fields(workdir):
 
 
 def test_require_names_a_missing_key(workdir):
+    write_config(workdir, MINIMAL_CONFIG)
     cfg = load_config(argv=[])
     with pytest.raises(ConfigError) as exc:
         cfg.require("openalex.contact")
@@ -291,9 +585,10 @@ def test_require_names_a_missing_key(workdir):
 def test_absent_optional_input_resolves_but_does_not_exist(workdir):
     """The theses/annotation CSV is optional; a consumer's os.path.exists gate
     must see a resolvable path that simply is not there."""
+    write_config(workdir, MINIMAL_CONFIG)
     cfg = load_config(argv=[])
     theses = cfg.artifact("annotations")
-    assert theses == "ArtCon_theses.csv"
+    assert theses == os.path.join("out", "Cognition_theses.csv")
     assert not os.path.exists(theses)
 
 
@@ -303,6 +598,7 @@ def test_annotation_is_off_by_default_even_with_legacy_files_present(workdir):
     for name in ("claude_classifications.json", "gemini_classifications.json",
                  "claude_results.jsonl"):
         (workdir / name).write_text("[]", encoding="utf-8")
+    write_config(workdir, MINIMAL_CONFIG)
     cfg = load_config(argv=[])
     assert cfg.get("annotation.enabled") is False
     assert cfg.get("annotation.sources") == []
@@ -322,6 +618,7 @@ def test_annotation_can_be_disabled_entirely(workdir):
 # ── Contact not configured ───────────────────────────────────────────────────
 
 def test_contact_has_no_baked_in_default(workdir):
+    write_config(workdir, MINIMAL_CONFIG)
     cfg = load_config(argv=[])
     assert cfg.get("openalex.contact") is None
     with pytest.raises(ConfigError) as exc:
@@ -348,12 +645,14 @@ def test_no_contributor_address_is_baked_into_the_defaults():
 # ── Credentials ──────────────────────────────────────────────────────────────
 
 def test_api_key_absent_is_none_not_an_error(workdir):
+    write_config(workdir, MINIMAL_CONFIG)
     cfg = load_config(argv=[])
     assert cfg.openalex_api_key is None
 
 
 def test_api_key_read_from_the_configured_file(workdir):
     (workdir / "openalex_api_key.txt").write_text("  secret-key \n", encoding="utf-8")
+    write_config(workdir, MINIMAL_CONFIG)
     cfg = load_config(argv=[])
     assert cfg.openalex_api_key == "secret-key"
 
@@ -361,6 +660,7 @@ def test_api_key_read_from_the_configured_file(workdir):
 def test_api_key_env_var_takes_precedence(workdir, monkeypatch):
     (workdir / "openalex_api_key.txt").write_text("from-file", encoding="utf-8")
     monkeypatch.setenv("OPENALEX_API_KEY", "from-env")
+    write_config(workdir, MINIMAL_CONFIG)
     cfg = load_config(argv=[])
     assert cfg.openalex_api_key == "from-env"
 
@@ -374,6 +674,7 @@ def test_no_credential_value_is_stored_in_the_config_defaults():
 # ── Per-space thresholds ─────────────────────────────────────────────────────
 
 def test_lexical_and_semantic_thresholds_are_separate(workdir):
+    write_config(workdir, MINIMAL_CONFIG)
     cfg = load_config(argv=[])
     semantic = float(cfg.get("spaces.semantic.threshold"))
     lexical = float(cfg.get("spaces.lexical.threshold"))
@@ -412,18 +713,12 @@ def test_resolved_configuration_is_recorded_next_to_the_outputs(workdir):
 # ── Script entry point: refuse loudly, never fall back silently ──────────────
 
 def test_load_or_exit_exits_non_zero_on_a_malformed_config(workdir, capsys):
-    """A configuration error must stop the run, not degrade to ARTCON defaults."""
+    """A configuration error must stop the run, not degrade to any defaults."""
     write_config(workdir, "[corpus\nname = \"broken\"\n")
     with pytest.raises(SystemExit) as exc:
         corpus_config.load_or_exit()
     assert exc.value.code == 2
     assert "configuration error" in capsys.readouterr().err
-
-
-def test_load_or_exit_returns_defaults_when_there_is_no_config(workdir):
-    cfg = corpus_config.load_or_exit()
-    assert cfg.config_path is None
-    assert cfg.artifact("canonical") == "ArtCon.csv"
 
 
 def test_fail_exits_non_zero_with_the_reason(workdir, capsys):

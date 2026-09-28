@@ -12,6 +12,7 @@ Run with:
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import sys
 import textwrap
@@ -24,10 +25,31 @@ import pytest
 
 import alignment
 import corpus_config
-import rebuild_spaces
 from corpus_config import ConfigError, load_config
 from test_identity import (CONFIG, REPO_ROOT, SOURCE_ROWS, derived, make_corpus,
                            read_csv, run, write_csv)
+
+
+def _import_under_artcon(name: str):
+    """Import a pipeline script whose module level resolves a configuration.
+
+    With no configuration a script now refuses at import, so the tests that
+    only call its functions (with a cfg of their own) import it under
+    ARTCON's file — what a bare run in the repository root resolved to
+    before there was no fallback corpus.
+    """
+    previous = os.environ.get(corpus_config.CONFIG_ENV_VAR)
+    os.environ[corpus_config.CONFIG_ENV_VAR] = str(REPO_ROOT / "artcon.toml")
+    try:
+        return importlib.import_module(name)
+    finally:
+        if previous is None:
+            os.environ.pop(corpus_config.CONFIG_ENV_VAR, None)
+        else:
+            os.environ[corpus_config.CONFIG_ENV_VAR] = previous
+
+
+rebuild_spaces = _import_under_artcon("rebuild_spaces")
 
 ID = "paper_id"
 N = len(SOURCE_ROWS)
@@ -131,8 +153,8 @@ def snapshot(root: Path) -> dict[str, bytes]:
 
 def test_lexical_only_rebuild_from_scratch_passes_the_guard(rebuilt):
     # nothing the semantic space or clustering would write was needed
-    for absent in ("specter2_index.csv", "Mini_clusters.csv",
-                   "specter2_embeddings.npy", "specter2finetuned_embeddings.npy"):
+    for absent in ("Mini_semantic_index.csv", "Mini_clusters.csv",
+                   "Mini_semantic_embeddings.npy", "Mini_finetuned_embeddings.npy"):
         assert not derived(rebuilt, absent).exists(), absent
 
     result = guard(rebuilt)
@@ -161,7 +183,7 @@ def test_rebuild_ran_the_writers_then_the_guard(rebuilt):
 
 def test_writers_record_the_paper_id_sequence_they_built_from(rebuilt):
     for name, array, key in (
-            ("tfidf_embeddings.record.json", "tfidf_embeddings.npy",
+            ("Mini_lexical_embeddings.record.json", "Mini_lexical_embeddings.npy",
              "lexical_embeddings"),
             ("Mini_coupling.record.json", "Mini_coupling.npz", "coupling_npz")):
         data = record(rebuilt, name)
@@ -174,9 +196,9 @@ def test_writers_record_the_paper_id_sequence_they_built_from(rebuilt):
 
 
 def test_index_only_writes_no_build_record(rebuilt):
-    derived(rebuilt, "tfidf_embeddings.record.json").unlink()
+    derived(rebuilt, "Mini_lexical_embeddings.record.json").unlink()
     run("embed_tfidf.py", "--index-only", cwd=rebuilt)
-    assert not derived(rebuilt, "tfidf_embeddings.record.json").exists()
+    assert not derived(rebuilt, "Mini_lexical_embeddings.record.json").exists()
 
 
 # ── The semantic writer, with its model stubbed ──────────────────────────────
@@ -221,25 +243,25 @@ def embed_semantic(root: Path, monkeypatch, *argv):
 def test_semantic_writers_record_the_array_each_one_saved(rebuilt, monkeypatch):
     set_config(rebuilt, CONFIG)                     # all three spaces enabled
     embed_semantic(rebuilt, monkeypatch)
-    semantic_record = derived(rebuilt, "specter2_embeddings.record.json").read_bytes()
+    semantic_record = derived(rebuilt, "Mini_semantic_embeddings.record.json").read_bytes()
 
     embed_semantic(rebuilt, monkeypatch, "--finetuned")
 
     for array, name, key in (
-            ("specter2_embeddings.npy", "specter2_embeddings.record.json",
+            ("Mini_semantic_embeddings.npy", "Mini_semantic_embeddings.record.json",
              "semantic_embeddings"),
-            ("specter2finetuned_embeddings.npy",
-             "specter2finetuned_embeddings.record.json", "finetuned_embeddings")):
+            ("Mini_finetuned_embeddings.npy",
+             "Mini_finetuned_embeddings.record.json", "finetuned_embeddings")):
         data = record(rebuilt, name)
         assert data["artifact"] == key
         assert data["sha256"] == sha256(derived(rebuilt, array)), key
         assert data["paper_ids"] == corpus_ids(rebuilt)
         assert data["rows"] == N
     # the fine-tuned run neither rewrote nor removed the semantic record
-    assert derived(rebuilt, "specter2_embeddings.record.json").read_bytes() \
+    assert derived(rebuilt, "Mini_semantic_embeddings.record.json").read_bytes() \
         == semantic_record
-    assert md5(derived(rebuilt, "specter2_embeddings.npy")) \
-        != md5(derived(rebuilt, "specter2finetuned_embeddings.npy"))
+    assert md5(derived(rebuilt, "Mini_semantic_embeddings.npy")) \
+        != md5(derived(rebuilt, "Mini_finetuned_embeddings.npy"))
 
     result = guard(rebuilt)
     assert "Alignment guard passed: 4 artifact(s) aligned." in result.stdout
@@ -248,7 +270,7 @@ def test_semantic_writers_record_the_array_each_one_saved(rebuilt, monkeypatch):
 def test_old_record_is_discarded_before_the_array_is_saved(rebuilt, monkeypatch):
     set_config(rebuilt, CONFIG)
     embed_semantic(rebuilt, monkeypatch)
-    array = derived(rebuilt, "specter2_embeddings.npy")
+    array = derived(rebuilt, "Mini_semantic_embeddings.npy")
     before = md5(array)
 
     module = load_script("embed_specter2.py", rebuilt, monkeypatch)
@@ -256,7 +278,7 @@ def test_old_record_is_discarded_before_the_array_is_saved(rebuilt, monkeypatch)
 
     def save_fails(*args, **kwargs):
         # the record must already be gone by the time the array is written
-        assert not derived(rebuilt, "specter2_embeddings.record.json").exists()
+        assert not derived(rebuilt, "Mini_semantic_embeddings.record.json").exists()
         raise OSError("disk full")
 
     monkeypatch.setattr(module.np, "save", save_fails)
@@ -264,7 +286,7 @@ def test_old_record_is_discarded_before_the_array_is_saved(rebuilt, monkeypatch)
         module.main()
 
     assert md5(array) == before
-    assert not derived(rebuilt, "specter2_embeddings.record.json").exists()
+    assert not derived(rebuilt, "Mini_semantic_embeddings.record.json").exists()
     err = guard(rebuilt, expect=2).stderr
     assert "no build record" in err and "semantic_embeddings" in err
 
@@ -292,7 +314,7 @@ def test_row_count_divergence_names_the_artifact_and_both_counts(
 def test_wrong_order_names_the_first_differing_row_and_paper_id(rebuilt):
     ids = corpus_ids(rebuilt)
     swapped = [ids[3], *ids[1:3], ids[0], *ids[4:]]
-    rewrite_record(rebuilt, "tfidf_embeddings.record.json", paper_ids=swapped)
+    rewrite_record(rebuilt, "Mini_lexical_embeddings.record.json", paper_ids=swapped)
 
     err = guard(rebuilt, expect=2).stderr
     assert "lexical_embeddings" in err and "[spaces.lexical]" in err
@@ -303,9 +325,9 @@ def test_wrong_order_names_the_first_differing_row_and_paper_id(rebuilt):
 # ── No build record ──────────────────────────────────────────────────────────
 
 def test_unrecorded_array_is_refused_naming_it_and_the_rebuild(rebuilt):
-    array = derived(rebuilt, "tfidf_embeddings.npy")
+    array = derived(rebuilt, "Mini_lexical_embeddings.npy")
     before = md5(array)
-    derived(rebuilt, "tfidf_embeddings.record.json").unlink()
+    derived(rebuilt, "Mini_lexical_embeddings.record.json").unlink()
 
     err = guard(rebuilt, expect=2).stderr
     assert "no build record" in err
@@ -315,7 +337,7 @@ def test_unrecorded_array_is_refused_naming_it_and_the_rebuild(rebuilt):
 
 
 def test_array_replaced_after_its_record_is_refused(rebuilt):
-    array = derived(rebuilt, "tfidf_embeddings.npy")
+    array = derived(rebuilt, "Mini_lexical_embeddings.npy")
     array.write_bytes(array.read_bytes()[:-4] + b"\0\0\0\1")
     err = guard(rebuilt, expect=2).stderr
     assert "lexical_embeddings" in err and "changed since its build record" in err
@@ -327,9 +349,9 @@ def test_array_replaced_after_its_record_is_refused(rebuilt):
     ("artifact", "no 'artifact'"),
 ])
 def test_a_partial_record_vouches_for_nothing(rebuilt, key, message):
-    data = record(rebuilt, "tfidf_embeddings.record.json")
+    data = record(rebuilt, "Mini_lexical_embeddings.record.json")
     del data[key]
-    derived(rebuilt, "tfidf_embeddings.record.json").write_text(
+    derived(rebuilt, "Mini_lexical_embeddings.record.json").write_text(
         json.dumps(data), encoding="utf-8")
 
     err = guard(rebuilt, expect=2).stderr
@@ -338,7 +360,7 @@ def test_a_partial_record_vouches_for_nothing(rebuilt, key, message):
 
 
 def test_a_record_for_another_artifact_is_refused(rebuilt):
-    rewrite_record(rebuilt, "tfidf_embeddings.record.json",
+    rewrite_record(rebuilt, "Mini_lexical_embeddings.record.json",
                    artifact="semantic_embeddings")
     err = guard(rebuilt, expect=2).stderr
     assert "describes 'semantic_embeddings', not 'lexical_embeddings'" in err
@@ -358,7 +380,7 @@ def test_non_square_coupling_matrix_is_refused(rebuilt, monkeypatch):
 
 
 def test_unreadable_array_is_refused(rebuilt):
-    derived(rebuilt, "tfidf_embeddings.npy").write_bytes(b"not an array")
+    derived(rebuilt, "Mini_lexical_embeddings.npy").write_bytes(b"not an array")
     err = guard(rebuilt, expect=2).stderr
     assert "lexical_embeddings" in err and "array cannot be read" in err
 
@@ -417,8 +439,8 @@ def test_every_divergence_is_listed(rebuilt):
     rows[0], rows[1] = rows[1], rows[0]
     write_csv(derived(rebuilt, "Mini_openalex.csv"), rows)       # lexical + tables
     derived(rebuilt, "Mini_coupling.record.json").unlink()        # coupling
-    shutil.copy(derived(rebuilt, "tfidf_embeddings.npy"),         # fine-tuned
-                derived(rebuilt, "specter2finetuned_embeddings.npy"))
+    shutil.copy(derived(rebuilt, "Mini_lexical_embeddings.npy"),         # fine-tuned
+                derived(rebuilt, "Mini_finetuned_embeddings.npy"))
     set_config(rebuilt, LEXICAL_ONLY.replace(FINETUNED_OFF, FINETUNED_ON))
 
     err = guard(rebuilt, expect=2).stderr
@@ -437,7 +459,7 @@ LEXICAL_OFF = CONFIG.replace("[spaces.lexical]", "[spaces.lexical]\n    enabled 
 
 def test_disabled_space_is_not_checked(rebuilt):
     # the lexical array is now unrecorded — which would fail were it checked
-    derived(rebuilt, "tfidf_embeddings.record.json").unlink()
+    derived(rebuilt, "Mini_lexical_embeddings.record.json").unlink()
     set_config(rebuilt, LEXICAL_OFF)
 
     result = guard(rebuilt)
@@ -455,6 +477,7 @@ def test_disabled_space_is_not_rebuilt(workdir_defaults):
 
 
 def test_rebuild_plan_orders_semantic_finetuned_lexical(workdir_defaults):
+    set_config(workdir_defaults, CONFIG)
     cfg = load_config(argv=[])
     assert [s.command for s in rebuild_spaces.plan(cfg)] == [
         "embed_specter2.py", "embed_specter2.py --finetuned", "embed_tfidf.py",
@@ -515,10 +538,13 @@ def test_resolver_refuses_an_unknown_space(workdir_defaults):
 
 
 def test_defaults_enable_all_three_spaces(workdir_defaults):
+    set_config(workdir_defaults, CONFIG)
     cfg = load_config(argv=[])
     assert cfg.enabled_spaces == ["semantic", "finetuned", "lexical"]
-    assert cfg.artifact("coupling_record") == "ArtCon_coupling.record.json"
-    assert cfg.artifact("lexical_record") == "tfidf_embeddings.record.json"
+    assert cfg.artifact("coupling_record") == os.path.join(
+        "derived", "Mini_coupling.record.json")
+    assert cfg.artifact("lexical_record") == os.path.join(
+        "derived", "Mini_lexical_embeddings.record.json")
 
 
 # ── Corpus changed ───────────────────────────────────────────────────────────
@@ -535,7 +561,7 @@ def test_rebuild_follows_a_corpus_that_gained_a_paper(rebuilt):
 
     result = run("rebuild_spaces.py", cwd=rebuilt)
     assert "Alignment guard passed: 2 artifact(s) aligned." in result.stdout
-    for name in ("tfidf_embeddings.record.json", "Mini_coupling.record.json"):
+    for name in ("Mini_lexical_embeddings.record.json", "Mini_coupling.record.json"):
         data = record(rebuilt, name)
         assert data["rows"] == N + 1
         assert data["paper_ids"][-1] == "NEWPAPER"
@@ -548,8 +574,8 @@ def test_rebuild_stops_at_the_failing_stage(rebuilt):
     coupling script then refuses a reference file with nothing in it."""
     derived(rebuilt, "Mini_references.csv").write_text("", encoding="utf-8")
     # the lexical stage must visibly run: take away what it writes
-    derived(rebuilt, "tfidf_embeddings.npy").unlink()
-    derived(rebuilt, "tfidf_embeddings.record.json").unlink()
+    derived(rebuilt, "Mini_lexical_embeddings.npy").unlink()
+    derived(rebuilt, "Mini_lexical_embeddings.record.json").unlink()
     coupling_before = derived(rebuilt, "Mini_coupling.npz").read_bytes()
     coupling_record_before = derived(rebuilt, "Mini_coupling.record.json").read_bytes()
 
@@ -562,8 +588,8 @@ def test_rebuild_stops_at_the_failing_stage(rebuilt):
     assert "stage 3/3" not in result.stdout
     assert "Alignment guard" not in result.stdout + result.stderr
     # the stage before it ran and recorded what it wrote…
-    assert record(rebuilt, "tfidf_embeddings.record.json")["sha256"] \
-        == sha256(derived(rebuilt, "tfidf_embeddings.npy"))
+    assert record(rebuilt, "Mini_lexical_embeddings.record.json")["sha256"] \
+        == sha256(derived(rebuilt, "Mini_lexical_embeddings.npy"))
     # …and the failing stage wrote nothing
     assert derived(rebuilt, "Mini_coupling.npz").read_bytes() == coupling_before
     assert derived(rebuilt, "Mini_coupling.record.json").read_bytes() \
@@ -573,14 +599,14 @@ def test_rebuild_stops_at_the_failing_stage(rebuilt):
 def test_rebuild_checks_every_prerequisite_before_the_first_stage(rebuilt):
     derived(rebuilt, "Mini_references.csv").unlink()
     set_config(rebuilt, LEXICAL_ONLY.replace(FINETUNED_OFF, FINETUNED_ON))
-    derived(rebuilt, "tfidf_embeddings.npy").unlink()
+    derived(rebuilt, "Mini_lexical_embeddings.npy").unlink()
 
     result = run("rebuild_spaces.py", cwd=rebuilt, expect=2)
     assert "rebuild not started" in result.stderr
     assert "fine-tuned embeddings" in result.stderr and "adapter_dir" in result.stderr
     assert "Mini_references.csv" in result.stderr
     assert "── stage" not in result.stdout
-    assert not derived(rebuilt, "tfidf_embeddings.npy").exists()
+    assert not derived(rebuilt, "Mini_lexical_embeddings.npy").exists()
 
 
 def drop_openalex_ids(root: Path) -> None:
@@ -620,13 +646,13 @@ def test_rebuild_refuses_a_corpus_problem_before_the_first_stage(
     """Every one of these would otherwise surface at the coupling stage, after
     every embedding has been computed."""
     break_corpus(rebuilt)
-    derived(rebuilt, "tfidf_embeddings.npy").unlink()
+    derived(rebuilt, "Mini_lexical_embeddings.npy").unlink()
 
     result = run("rebuild_spaces.py", cwd=rebuilt, expect=2)
     assert "rebuild not started" in result.stderr
     assert expected in result.stderr
     assert "── stage" not in result.stdout
-    assert not derived(rebuilt, "tfidf_embeddings.npy").exists()
+    assert not derived(rebuilt, "Mini_lexical_embeddings.npy").exists()
 
 
 # ── No CUDA ──────────────────────────────────────────────────────────────────
@@ -687,7 +713,7 @@ def test_config_rebuild_writes_only_under_that_configs_output_dir(_rebuilt, tmp_
     here = Path(shutil.copytree(_rebuilt, tmp_path / "here"))
     there = Path(shutil.copytree(_rebuilt, tmp_path / "there"))
     for root in (here, there):
-        for name in ("tfidf_embeddings.npy", "tfidf_embeddings.record.json",
+        for name in ("Mini_lexical_embeddings.npy", "Mini_lexical_embeddings.record.json",
                      "Mini_coupling.npz", "Mini_coupling.record.json"):
             derived(root, name).unlink()
     before = snapshot(here)
@@ -696,7 +722,7 @@ def test_config_rebuild_writes_only_under_that_configs_output_dir(_rebuilt, tmp_
     result = run("rebuild_spaces.py", "--config", str(config), cwd=here)
 
     assert snapshot(here) == before
-    for name in ("tfidf_embeddings.npy", "tfidf_embeddings.record.json",
+    for name in ("Mini_lexical_embeddings.npy", "Mini_lexical_embeddings.record.json",
                  "Mini_coupling.npz", "Mini_coupling.record.json"):
         assert derived(there, name).exists(), name
     assert "Alignment guard passed: 2 artifact(s) aligned." in result.stdout
@@ -717,9 +743,9 @@ def test_artcon_coupling_from_the_corpus_table_matches_the_matrix_on_disk(
     id now all receive its references, where only the last of them used to.
     Computed in memory; nothing is written."""
     import scipy.sparse as sp
-    import compute_coupling
+    compute_coupling = _import_under_artcon("compute_coupling")
     monkeypatch.delenv(corpus_config.CONFIG_ENV_VAR, raising=False)
-    cfg = load_config(cwd=REPO_ROOT, argv=[])
+    cfg = load_config(REPO_ROOT / "artcon.toml", cwd=REPO_ROOT, argv=[])
     rows, _ = compute_coupling.load_papers(cfg)
     matrix, _ = compute_coupling.coupling_matrix(
         rows, compute_coupling.load_references(cfg), printer=lambda *a: None)

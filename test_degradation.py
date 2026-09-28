@@ -127,7 +127,7 @@ def assert_lexical_outputs(root: Path) -> str:
     assert not [c for c in columns if c.startswith("cluster_") and
                 c not in ("cluster_tfidf", "cluster_louvain_tfidf",
                           "cluster_topic_tfidf")], columns
-    labels = json.loads(derived(root, "topic_labels_tfidf.json").read_text())
+    labels = json.loads(derived(root, "Mini_topic_labels_lexical.json").read_text())
     assert labels
     keys = {row["Key"] for row in connected_rows()}
     assert {p.name for p in derived(root, "papers").iterdir()} == \
@@ -171,8 +171,8 @@ def test_offline_lexical_only_core_path_completes_stating_every_skip(lexical):
     assert "compute_coupling.py" in notes["cp"]
     for reason in notes.values():
         assert f"omitted — {reason}" in out["export_html.py"]
-    assert not derived(lexical, "specter2_index.csv").exists()
-    assert not derived(lexical, "specter2_embeddings.npy").exists()
+    assert not derived(lexical, "Mini_semantic_index.csv").exists()
+    assert not derived(lexical, "Mini_semantic_embeddings.npy").exists()
 
 
 def test_the_index_authority_falls_back_to_the_lexical_index(lexical):
@@ -180,7 +180,7 @@ def test_the_index_authority_falls_back_to_the_lexical_index(lexical):
     configure(lexical, SEMANTIC_OFF)
     cfg = corpus_config.load_config(lexical / "corpus.toml")
     assert paper_identity.index_authority(cfg) == (
-        "lexical", str(derived(lexical, "tfidf_index.csv")))
+        "lexical", str(derived(lexical, "Mini_lexical_index.csv")))
 
 
 # ── Semantic enabled but not built ───────────────────────────────────────────
@@ -320,16 +320,16 @@ def test_a_diverged_array_omits_its_mode_with_the_guards_reason(
     configure(lexical, "\n[spaces.semantic]\nviewer_min = 0.02\n")
     run("embed_specter2.py", "--index-only", cwd=lexical)
     copy_lexical_as_semantic(lexical)
-    record = json.loads(derived(lexical, "tfidf_embeddings.record.json").read_text())
+    record = json.loads(derived(lexical, "Mini_lexical_embeddings.record.json").read_text())
     ids = list(reversed(record["paper_ids"]))       # same papers, other order
     if space == "finetuned":
-        shutil.copy(derived(lexical, "tfidf_embeddings.npy"),
-                    derived(lexical, "specter2finetuned_embeddings.npy"))
+        shutil.copy(derived(lexical, "Mini_lexical_embeddings.npy"),
+                    derived(lexical, "Mini_finetuned_embeddings.npy"))
         record["artifact"] = "finetuned_embeddings"
-        record["array"] = "specter2finetuned_embeddings.npy"
-        name = "specter2finetuned_embeddings.record.json"
+        record["array"] = "Mini_finetuned_embeddings.npy"
+        name = "Mini_finetuned_embeddings.record.json"
     else:
-        name = "tfidf_embeddings.record.json"
+        name = "Mini_lexical_embeddings.record.json"
     record["paper_ids"] = ids
     derived(lexical, name).write_text(json.dumps(record))
 
@@ -401,12 +401,12 @@ def test_a_missing_upstream_input_is_refused_naming_its_producer(
 
 def add_finetuned(root: Path) -> None:
     """The lexical array standing in for a fine-tuned one, with its record."""
-    shutil.copy(derived(root, "tfidf_embeddings.npy"),
-                derived(root, "specter2finetuned_embeddings.npy"))
-    record = json.loads(derived(root, "tfidf_embeddings.record.json").read_text())
+    shutil.copy(derived(root, "Mini_lexical_embeddings.npy"),
+                derived(root, "Mini_finetuned_embeddings.npy"))
+    record = json.loads(derived(root, "Mini_lexical_embeddings.record.json").read_text())
     record["artifact"] = "finetuned_embeddings"
-    record["array"] = "specter2finetuned_embeddings.npy"
-    derived(root, "specter2finetuned_embeddings.record.json").write_text(
+    record["array"] = "Mini_finetuned_embeddings.npy"
+    derived(root, "Mini_finetuned_embeddings.record.json").write_text(
         json.dumps(record))
 
 
@@ -435,7 +435,7 @@ def test_without_the_semantic_space_the_fine_tuned_one_is_the_default_mode(lexic
 ])
 def test_an_index_without_any_array_is_refused(ingested, script, message):
     run("embed_tfidf.py", "--index-only", cwd=ingested)
-    assert derived(ingested, "tfidf_index.csv").exists()
+    assert derived(ingested, "Mini_lexical_index.csv").exists()
     before = snapshot(ingested)
     result = run(script, cwd=ingested, expect=2)
     assert message in result.stderr
@@ -478,7 +478,7 @@ def _strip_ids(path: Path) -> None:
 
 
 def test_the_viewer_refuses_an_index_whose_identity_cannot_be_repaired(lexical):
-    for name in ("tfidf_index.csv", "Mini.csv"):     # no donor left either
+    for name in ("Mini_lexical_index.csv", "Mini.csv"):     # no donor left either
         _strip_ids(derived(lexical, name))
     before = snapshot(lexical)
     result = run("export_html.py", cwd=lexical, expect=2)
@@ -491,7 +491,7 @@ def test_an_unrecorded_array_omits_its_mode_with_the_guards_reason(lexical):
     configure(lexical, "\n[spaces.semantic]\nviewer_min = 0.02\n")
     run("embed_specter2.py", "--index-only", cwd=lexical)
     copy_lexical_as_semantic(lexical)
-    derived(lexical, "tfidf_embeddings.record.json").unlink()
+    derived(lexical, "Mini_lexical_embeddings.record.json").unlink()
     result = run("export_html.py", cwd=lexical)
     html = derived(lexical, "graph.html").read_text(encoding="utf-8")
     note = js_const(html, "MODE_NOTES")["tfidf"]

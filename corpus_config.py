@@ -16,16 +16,18 @@ The configuration is a TOML file, read with the standard library's ``tomllib``
 3. the ``CORPUS_CONFIG`` environment variable;
 4. ``corpus.toml`` in the current working directory.
 
-If none of those turns one up, the built-in defaults apply.  Those defaults
-reproduce the ARTCON pipeline exactly as it was before this module existed —
-same filenames, same directory, same models — so a bare
-``uv run python3 embed_tfidf.py`` in the repository root keeps working.
+If none of those turns one up, nothing runs: :func:`load_config` raises a
+:class:`ConfigError` naming all three.  There is no fallback corpus — a run
+with no configuration must not silently become some particular corpus.  The
+built-in defaults below are corpus-neutral method settings (models,
+thresholds, clustering knobs) and prefix-namespaced artifact names; a corpus
+file supplies what the corpus *is*: its source, its field mapping and, if it
+wants them, its own artifact names and year range.
 
 Paths
 -----
 * The *source* bibliography and any externally supplied annotation files are
-  resolved relative to the configuration file's directory (the working
-  directory when there is no configuration file).
+  resolved relative to the configuration file's directory.
 * Every *derived* artifact is resolved relative to ``[corpus].output_dir``,
   which itself defaults to ``.``.  A second corpus declares its own output
   directory and therefore cannot overwrite the first one's artifacts.
@@ -64,10 +66,15 @@ __all__ = [
     "check_strategy",
     "load_config",
     "load_or_exit",
+    "year_range",
 ]
 
 CONFIG_FILENAME = "corpus.toml"
 CONFIG_ENV_VAR = "CORPUS_CONFIG"
+# The name a corpus gets when its configuration does not give one.  Neutral on
+# purpose: it prefixes every derived artifact, so it must not be any real
+# corpus's name.
+DEFAULT_CORPUS_NAME = "corpus"
 
 
 class ConfigError(Exception):
@@ -76,13 +83,13 @@ class ConfigError(Exception):
 
 # ── Defaults ─────────────────────────────────────────────────────────────────
 #
-# These are the ARTCON values.  They are the one place in the framework where a
-# corpus-specific literal is allowed to appear; every other script reads them
-# from here.  A corpus declares its own values in corpus.toml.
+# Corpus-neutral: method settings and the shape of a corpus definition.  What a
+# corpus *is* — its name, its source export, the columns that export uses, its
+# year range — comes from its configuration file and from nowhere else.
 
 DEFAULTS: dict = {
     "corpus": {
-        "name": "ArtCon",
+        "name": DEFAULT_CORPUS_NAME,
         # slug / prefix default to values derived from `name`
         "slug": None,
         "prefix": None,
@@ -91,22 +98,12 @@ DEFAULTS: dict = {
     "source": {
         # Which ingest flavour the export came from.  Informational for now;
         # what actually drives ingest is the field mapping below.
-        "kind": "zotero",
-        "path": "ArtCon_from_zotero.csv",
-        # Canonical field  →  column name in the source export.
-        "fields": {
-            "key": "Key",
-            "authors": "Author",
-            "year": "Publication Year",
-            "title": "Title",
-            "journal": "Publication Title",
-            "volume": "Volume",
-            "issue": "Issue",
-            "pages": "Pages",
-            "doi": "DOI",
-            "url": "Url",
-            "abstract": "Abstract Note",
-        },
+        "kind": None,
+        # Required: the export to ingest, relative to the configuration file.
+        "path": None,
+        # Canonical field  →  column name in the source export.  Required, and
+        # every canonical field must be mapped; there is no default export.
+        "fields": {},
     },
     # Explicit per-artifact filename overrides; keys are those of
     # ARTIFACT_TEMPLATES below.  Empty by default — the templates apply.
@@ -121,7 +118,7 @@ DEFAULTS: dict = {
         "max_retries": 6,
     },
     # Representation spaces.  Each is switched on or off by its own `enabled`
-    # key; all three are on by default, which is ARTCON.  A configuration that
+    # key; all three are on by default.  A configuration that
     # enables none is refused at load — there would be nothing to build a graph
     # from.  The coupling matrix is not a space and is not selectable here.
     "spaces": {
@@ -216,16 +213,18 @@ DEFAULTS: dict = {
         "random_state": 42,
     },
     "viewer": {
-        "year_min": 1987,
-        "year_max": 2025,
+        # The year-colour range.  Unset, it is the corpus's own: the min / max
+        # of the `year` column at export, blanks ignored (see year_range()).
+        "year_min": None,
+        "year_max": None,
         "min_shared_keywords": 2,
         "min_shared_refs": 3,
         "keyword_steps": [1, 2, 3],
         "coupling_steps": [2, 3, 5, 10],
         # Scale gates for the exported viewer.  Every default here is above
-        # ARTCON's 704 papers and its densest pool, so ARTCON exports exactly
-        # what it exported before these keys existed; they only bite a corpus
-        # the browser could not otherwise open.
+        # what a corpus of a few hundred papers needs, so a small corpus is
+        # exported whole; they only bite a corpus the browser could not
+        # otherwise open.
         #
         # At or above this many papers the layout is precomputed (see
         # graph_layout.py) and the page starts frozen instead of asking vis.js
@@ -274,8 +273,9 @@ DEFAULTS: dict = {
 }
 
 # Derived-artifact filenames.  ``{prefix}`` is ``[corpus].prefix`` (defaulting
-# to ``[corpus].name``).  With the ARTCON defaults these render to exactly the
-# filenames the pipeline used before this module existed.
+# to ``[corpus].name``), and the per-space artifacts are named after the space
+# they belong to.  A corpus that keeps older filenames pins them in its own
+# ``[artifacts]`` table.
 ARTIFACT_TEMPLATES: dict[str, str] = {
     # Corpus tables
     "source_with_abstracts": "",       # derived from the source filename
@@ -288,38 +288,38 @@ ARTIFACT_TEMPLATES: dict[str, str] = {
     "coupling_csv": "{prefix}_coupling.csv",
     "annotations": "{prefix}_theses.csv",
     # Representation spaces (one row order, shared by all of them)
-    "semantic_embeddings": "specter2_embeddings.npy",
-    "finetuned_embeddings": "specter2finetuned_embeddings.npy",
-    "lexical_embeddings": "tfidf_embeddings.npy",
-    "index": "specter2_index.csv",
-    "lexical_index": "tfidf_index.csv",
+    "semantic_embeddings": "{prefix}_semantic_embeddings.npy",
+    "finetuned_embeddings": "{prefix}_finetuned_embeddings.npy",
+    "lexical_embeddings": "{prefix}_lexical_embeddings.npy",
+    "index": "{prefix}_semantic_index.csv",
+    "lexical_index": "{prefix}_lexical_index.csv",
     # Build records: the paper_id sequence each array was built from, written
     # in the same run as the array.  verify_alignment.py proves every enabled
     # array, and the coupling matrix, against the canonical corpus with them.
-    "semantic_record": "specter2_embeddings.record.json",
-    "finetuned_record": "specter2finetuned_embeddings.record.json",
-    "lexical_record": "tfidf_embeddings.record.json",
+    "semantic_record": "{prefix}_semantic_embeddings.record.json",
+    "finetuned_record": "{prefix}_finetuned_embeddings.record.json",
+    "lexical_record": "{prefix}_lexical_embeddings.record.json",
     "coupling_record": "{prefix}_coupling.record.json",
     # Provenance of the clusters table: for each cluster_* column, the space,
     # method and parameters that produced it and a digest of its input
     # (analysis_record.py).  Rewritten after every write of the table.
     "clusters_record": "{prefix}_clusters.record.json",
     # Topic labels, per space
-    "topic_labels": "topic_labels.json",
-    "topic_labels_ft": "topic_labels_ft.json",
-    "topic_labels_lexical": "topic_labels_tfidf.json",
+    "topic_labels": "{prefix}_topic_labels_semantic.json",
+    "topic_labels_ft": "{prefix}_topic_labels_finetuned.json",
+    "topic_labels_lexical": "{prefix}_topic_labels_lexical.json",
     # Pre-computed 2-D node positions, per space: `paper_id,x,y`, keyed by
     # identifier so a re-ingest cannot move one paper's position onto another.
     "layout_semantic": "{prefix}_layout.csv",
     "layout_finetuned": "{prefix}_layout_ft.csv",
     "layout_lexical": "{prefix}_layout_tfidf.csv",
     # The LoRA adapter directory `embed_specter2.py --finetuned` reads.
-    "adapter_dir": "finnedtuned_model",
+    "adapter_dir": "{prefix}_adapter",
     # Where finetune_specter2.py writes a freshly trained adapter.  Deliberately
     # NOT the same key: a training run must never overwrite the adapter the
     # embedding step is currently reading.  Point `adapter_dir` at it once a run
     # has produced something worth embedding with.
-    "adapter_out_dir": "specter2_finetuned",
+    "adapter_out_dir": "{prefix}_adapter_new",
     # Exports
     "graph_html": "graph.html",
     "paper_pages_dir": "papers",
@@ -462,8 +462,7 @@ def _config_path_from_argv(argv: list[str] | None) -> str | None:
 def _relative_if_below_cwd(path: Path) -> str:
     """Render an absolute path relative to the cwd when it sits underneath it.
 
-    Keeps the messages the scripts print ("Written ArtCon.csv") identical to
-    what they printed before configuration existed.
+    Keeps the paths the scripts print ("Written Mini.csv") short and relative.
     """
     try:
         rel = os.path.relpath(path, Path.cwd())
@@ -514,7 +513,7 @@ class CorpusConfig:
         return copy.deepcopy(self._data)
 
     def _where(self) -> str:
-        return str(self.config_path) if self.config_path else "built-in defaults"
+        return str(self.config_path) if self.config_path else "(no configuration file)"
 
     # -- paths ----------------------------------------------------------------
 
@@ -534,7 +533,7 @@ class CorpusConfig:
         if override:
             name = str(override)
         elif key == "source_with_abstracts":
-            src = Path(self.get("source.path", DEFAULTS["source"]["path"]))
+            src = Path(str(self.require("source.path")))
             name = f"{src.stem}_abstracts{src.suffix or '.csv'}"
         else:
             name = ARTIFACT_TEMPLATES[key].format(prefix=self.prefix)
@@ -675,7 +674,7 @@ class CorpusConfig:
 def find_config(path: str | os.PathLike | None = None,
                 argv: list[str] | None = None,
                 cwd: str | os.PathLike | None = None) -> Path | None:
-    """Locate the configuration file, or return None to use built-in defaults."""
+    """Locate the configuration file, or return None when there is none."""
     explicit = path if path is not None else _config_path_from_argv(argv)
     if explicit is None:
         explicit = os.environ.get(CONFIG_ENV_VAR) or None
@@ -701,8 +700,12 @@ def load_config(path: str | os.PathLike | None = None,
     config_path = find_config(path, argv=argv, cwd=cwd)
 
     if config_path is None:
-        base_dir = Path(cwd) if cwd is not None else Path.cwd()
-        return CorpusConfig(copy.deepcopy(DEFAULTS), None, base_dir.resolve())
+        # No fallback corpus: a run with nothing configured refuses, naming
+        # every way a configuration could have been given.
+        root = Path(cwd) if cwd is not None else Path.cwd()
+        raise ConfigError(
+            f"no corpus configuration: write {CONFIG_FILENAME} in {root}, pass "
+            f"--config PATH, or set {CONFIG_ENV_VAR} (see corpus.example.toml)")
 
     try:
         with open(config_path, "rb") as f:
@@ -812,7 +815,9 @@ def _check_spaces(user: dict, cfg: CorpusConfig, where) -> None:
 # [viewer] knob → how it is validated.  A scale gate that is not a number is a
 # gate that never fires, and a viewer that silently draws no edges because
 # `max_display_edges = 0` merged in is worse than a refusal at load.
-_VIEWER_POSITIVE_INTS = ("year_min", "year_max", "min_shared_keywords",
+# The year range may also be left unset: it is then the corpus's own.
+_VIEWER_OPTIONAL_INTS = ("year_min", "year_max")
+_VIEWER_POSITIVE_INTS = ("min_shared_keywords",
                          "min_shared_refs", "layout_min_nodes",
                          "max_display_edges", "max_embedded_edges",
                          "quadratic_max_nodes", "layout_n_neighbors",
@@ -839,6 +844,10 @@ def _check_viewer(user: dict, cfg: CorpusConfig, where) -> None:
             print(f"  warning: {where}: ignoring unknown key(s) in [viewer]: "
                   f"{', '.join(unknown)}", file=sys.stderr)
 
+    for key in _VIEWER_OPTIONAL_INTS:
+        value = cfg.get(f"viewer.{key}")
+        if value is not None:
+            check_positive_int(value, f"{where}: [viewer].{key}")
     for key in _VIEWER_POSITIVE_INTS:
         check_positive_int(cfg.get(f"viewer.{key}", DEFAULTS["viewer"][key]),
                            f"{where}: [viewer].{key}")
@@ -856,6 +865,44 @@ def _check_viewer(user: dict, cfg: CorpusConfig, where) -> None:
                               f"numbers, not {steps!r}")
         for step in steps:
             check_number(step, f"{where}: [viewer].{key}")
+
+
+def _parse_year(value) -> int | None:
+    """A year cell as an integer, or None for a blank or unparsable one."""
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return int(number)
+
+
+def year_range(cfg: CorpusConfig, years) -> tuple[int, int]:
+    """The year-colour range: ``[viewer].year_min`` / ``year_max`` when set.
+
+    A bound left unset is the corpus's own — the min (or max) of ``years``, the
+    ``year`` column of the table being exported, blanks and unparsable cells
+    ignored.  A corpus with no years at all gets a one-year span (every node is
+    then drawn in the no-year colour anyway), never an error.
+    """
+    configured_min = cfg.get("viewer.year_min")
+    configured_max = cfg.get("viewer.year_max")
+    parsed = [y for y in (_parse_year(v) for v in years) if y is not None]
+    low = (int(configured_min) if configured_min is not None
+           else min(parsed) if parsed else None)
+    high = (int(configured_max) if configured_max is not None
+            else max(parsed) if parsed else None)
+    if low is None and high is None:
+        return 0, 0
+    if low is None:
+        low = high
+    if high is None:
+        high = low
+    return low, high
 
 
 # Annotation vocabulary.  One set of stances everywhere — sources, the NLI
@@ -992,7 +1039,8 @@ def load_or_exit(path: str | os.PathLike | None = None) -> CorpusConfig:
     Called at import time by every pipeline script, so an unusable
     configuration stops the run before a single byte is written.
     """
-    key = (str(path) if path else None, os.getcwd(), tuple(sys.argv[1:]))
+    key = (str(path) if path else None, os.getcwd(), tuple(sys.argv[1:]),
+           os.environ.get(CONFIG_ENV_VAR))
     if key in _CACHE:
         return _CACHE[key]
     try:

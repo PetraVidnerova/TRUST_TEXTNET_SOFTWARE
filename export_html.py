@@ -83,8 +83,10 @@ TOPIC_LABELS_TFIDF_FILE = CFG.artifact("topic_labels_lexical")
 PAPER_PAGES_DIR = CFG.artifact("paper_pages_dir")
 GRAPH_HTML      = CFG.artifact("graph_html")
 
-YEAR_MIN = int(CFG.get("viewer.year_min", 1987))
-YEAR_MAX = int(CFG.get("viewer.year_max", 2025))
+# The year-colour range: [viewer].year_min / year_max, or — for a bound left
+# unset — the corpus's own, set in main() from the index's `year` column
+# (corpus_config.year_range).
+YEAR_MIN, YEAR_MAX = 0, 0
 MIN_SHARED_KW   = int(CFG.get("viewer.min_shared_keywords", 2))  # default for keyword edges
 MIN_SHARED_REFS = int(CFG.get("viewer.min_shared_refs", 3))      # default for coupling edges
 SIM_PRECOMPUTE_MIN = float(CFG.get("spaces.semantic.viewer_min", 0.92))
@@ -97,7 +99,7 @@ KW_STEPS    = list(CFG.get("viewer.keyword_steps", []))
 CP_STEPS    = list(CFG.get("viewer.coupling_steps", []))
 
 # Scale gates.  Validated at load by corpus_config, and every default sits
-# above ARTCON, so none of them fires for a small corpus.
+# above what a small corpus needs, so none of them fires for one.
 LAYOUT_MIN_NODES    = int(CFG.get("viewer.layout_min_nodes", 2000))
 MAX_DISPLAY_EDGES   = int(CFG.get("viewer.max_display_edges", 100000))
 MAX_EMBEDDED_EDGES  = int(CFG.get("viewer.max_embedded_edges", 1000000))
@@ -117,7 +119,7 @@ def year_to_color(year_str: str) -> str:
         y = int(year_str)
     except (ValueError, TypeError):
         return "#888888"
-    t = max(0.0, min(1.0, (y - YEAR_MIN) / (YEAR_MAX - YEAR_MIN)))
+    t = max(0.0, min(1.0, (y - YEAR_MIN) / max(YEAR_MAX - YEAR_MIN, 1)))
     r = int(30  + t * 220)
     g = int(100 - t * 60)
     b = int(220 - t * 190)
@@ -736,6 +738,10 @@ def main():
               "positional filenames")
         paper_ids = [""] * len(index)
         paper_pages = [f"{i}.html" for i in range(len(index))]
+    global YEAR_MIN, YEAR_MAX
+    YEAR_MIN, YEAR_MAX = corpus_config.year_range(
+        CFG, index["year"] if "year" in index.columns else [])
+    print(f"  year colours: {YEAR_MIN}–{YEAR_MAX}")
     # What each space's array is proven against: the index's identifiers.
     table_ids = ([] if id_problems or paper_identity.ID_COLUMN not in index.columns
                  else [str(v).strip() for v in index[paper_identity.ID_COLUMN]])

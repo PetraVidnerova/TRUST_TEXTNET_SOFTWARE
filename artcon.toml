@@ -1,14 +1,16 @@
 # ARTCON — the artificial-consciousness corpus, as one configured corpus.
 #
-# The built-in defaults already reproduce ARTCON's filenames and models; what
-# this file adds is ARTCON's annotation layer, which the framework leaves off
-# unless a corpus asks for it.  Run any stage with it:
+# The framework carries no ARTCON default: this file alone says what ARTCON is
+# — its Zotero export and field mapping, the filenames its artifacts have
+# always had (pinned under [artifacts], since the framework's own names are
+# prefix-namespaced and named after spaces), its year range, and its
+# annotation layer.  Run every stage with it:
 #
 #     uv run python3 artcon_annotations.py          # convert the LLM files once
 #     uv run python3 export_html.py --config artcon.toml
 #     uv run python3 export_paper_pages.py --config artcon.toml
 #
-# A bare run (no --config) shows no annotation at all.
+# A run with no configuration at all is refused.
 
 [corpus]
 name = "ArtCon"
@@ -30,6 +32,30 @@ pages    = "Pages"
 doi      = "DOI"
 url      = "Url"
 abstract = "Abstract Note"
+
+# ARTCON's artifacts predate the framework's space-named templates; these pins
+# keep every one of them where it is on disk.  `adapter_dir` keeps the
+# load-bearing typo of the adapter directory in use.
+[artifacts]
+semantic_embeddings  = "specter2_embeddings.npy"
+finetuned_embeddings = "specter2finetuned_embeddings.npy"
+lexical_embeddings   = "tfidf_embeddings.npy"
+index                = "specter2_index.csv"
+lexical_index        = "tfidf_index.csv"
+semantic_record      = "specter2_embeddings.record.json"
+finetuned_record     = "specter2finetuned_embeddings.record.json"
+lexical_record       = "tfidf_embeddings.record.json"
+topic_labels         = "topic_labels.json"
+topic_labels_ft      = "topic_labels_ft.json"
+topic_labels_lexical = "topic_labels_tfidf.json"
+adapter_dir          = "finnedtuned_model"
+adapter_out_dir      = "specter2_finetuned"
+
+# The year-colour range the published viewer has always used (unset, it would
+# be the corpus's own min / max year).
+[viewer]
+year_min = 1987
+year_max = 2025
 
 [annotation]
 enabled   = true

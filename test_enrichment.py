@@ -621,7 +621,7 @@ def test_finetune_refuses_to_write_into_the_adapter_in_use(tmp_path, monkeypatch
     root = coupled_corpus(tmp_path / "c", source_rows(6))
     set_config(root, ENRICH_CONFIG + """
     [artifacts]
-    adapter_out_dir = "finnedtuned_model"
+    adapter_out_dir = "Mini_adapter"
     """)
     module = finetune(root, monkeypatch)
     with pytest.raises(SystemExit) as exc:
@@ -654,6 +654,7 @@ def test_enrichment_stages_import_without_torch(tmp_path):
             "    sys.modules[name] = None\n"
             f"sys.path.insert(0, {str(REPO_ROOT)!r})\n"
             "import find_openalex_ids, fetch_references, compute_coupling\n")
+    set_config(tmp_path, CONFIG)      # the scripts resolve a configuration at import
     subprocess.run([sys.executable, "-c", code], cwd=tmp_path, check=True)
 
 
@@ -670,13 +671,16 @@ ARTCON_SPACES = ("specter2_embeddings", "specter2finetuned_embeddings",
 def test_artcon_papers_sharing_an_id_are_no_longer_all_zero(tmp_path):
     """On a copy: ARTCON's real files are read, never written."""
     import shutil
+    # ARTCON is one configured corpus: its file, not a built-in default, says
+    # where its artifacts are.
+    shutil.copy(REPO_ROOT / "artcon.toml", tmp_path / "artcon.toml")
     for name in ARTCON_FILES:
         shutil.copy(REPO_ROOT / name, tmp_path / name)
     for stem in ARTCON_SPACES:
         for name in (f"{stem}.npy", f"{stem}.record.json"):
             if (REPO_ROOT / name).exists():
                 shutil.copy(REPO_ROOT / name, tmp_path / name)
-    run("compute_coupling.py", cwd=tmp_path)
+    run("compute_coupling.py", "--config", "artcon.toml", cwd=tmp_path)
 
     rows = read_csv(tmp_path / "ArtCon_openalex.csv")
     refs = {r["openalex_id"]: r["references"]
@@ -689,5 +693,5 @@ def test_artcon_papers_sharing_an_id_are_no_longer_all_zero(tmp_path):
     for i in previously_zero:
         if refs.get(rows[i]["openalex_id"]):
             assert mat[i].nnz > 0, rows[i][ID]
-    result = run("verify_alignment.py", cwd=tmp_path)
+    result = run("verify_alignment.py", "--config", "artcon.toml", cwd=tmp_path)
     assert "aligned  coupling_npz" in result.stdout

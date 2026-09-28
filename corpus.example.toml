@@ -4,9 +4,10 @@
 # pass it explicitly: `uv run python3 <script>.py --config my_corpus.toml`.
 #
 # Everything below except `[source].path` and `[source.fields]` is optional —
-# the values shown are the built-in defaults, which reproduce the ARTCON
-# pipeline exactly.  `uv run python3 corpus_config.py` prints what the pipeline
-# would actually use.
+# the values shown are the built-in defaults, which are corpus-neutral.  With
+# no configuration at all (no --config, no CORPUS_CONFIG, no corpus.toml) the
+# pipeline refuses to run.  `uv run python3 corpus_config.py` prints what the
+# pipeline would actually use.
 #
 # This file is safe to commit: it never contains a credential, only where to
 # find one.
@@ -44,7 +45,11 @@ doi      = "DOI"
 url      = "Url"
 abstract = "Abstract Note"
 
-# Optional: override an individual artifact's filename.
+# Optional: override an individual artifact's filename.  By default each is
+# prefix-namespaced and the per-space ones are named after their space:
+# `{prefix}_semantic_embeddings.npy`, `{prefix}_semantic_index.csv`,
+# `{prefix}_semantic_embeddings.record.json` (likewise `lexical`, `finetuned`),
+# `{prefix}_topic_labels_{space}.json`.  artcon.toml pins ARTCON's older names.
 # `adapter_dir` is the LoRA adapter `embed_specter2.py --finetuned` reads;
 # `adapter_out_dir` is where `finetune_specter2.py` writes a new one. They are
 # separate on purpose, so training never overwrites the adapter in use — point
@@ -57,8 +62,8 @@ abstract = "Abstract Note"
 # `{prefix}_graph_ft.gexf`, `{prefix}_graph_tfidf.gexf`); `keyword_graph_html` is export_keyword_graph.py's page.
 # [artifacts]
 # clusters        = "clusters-v2.csv"
-# adapter_dir     = "finnedtuned_model"
-# adapter_out_dir = "specter2_finetuned"
+# adapter_dir     = "Cognition_adapter_run1"    # default {prefix}_adapter
+# adapter_out_dir = "Cognition_adapter_run2"    # default {prefix}_adapter_new
 # layout_semantic = "Cognition_layout.csv"
 
 [openalex]
@@ -196,8 +201,10 @@ random_state             = 42
 # pool is truncated.  They exist for the corpus a browser could not otherwise
 # open — one self-contained file at every size, and no server at any size.
 [viewer]
-year_min            = 1987
-year_max            = 2025
+# The year-colour range of the viewer and the Gephi export.  Unset (the
+# default), it is the corpus's own min / max `year`, blanks ignored.
+# year_min          = 1990
+# year_max          = 2024
 min_shared_keywords = 2
 min_shared_refs     = 3
 keyword_steps       = [1, 2, 3]
@@ -234,7 +241,7 @@ layout_scale        = 2000.0
 # node when it appears in at least `keyword_graph_min_docs` documents, and a
 # pair an edge when it co-occurs in at least `keyword_graph_min_cooccurrence`
 # of them.  A corpus where nothing passes both cuts is refused, naming them.
-# The year colours of the Gephi export use `year_min` / `year_max` above.
+# The year colours of the Gephi export use the same range as the viewer.
 keyword_graph_min_docs         = 3
 keyword_graph_min_cooccurrence = 2
 

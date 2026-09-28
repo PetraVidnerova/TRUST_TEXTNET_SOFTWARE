@@ -397,7 +397,7 @@ def test_viewer_offers_nli_and_file_sources_by_claim(claimed):
                                                   "reviewer": "Second reader"}
     assert [c["key"] for c in js_const(html, "CLF_CLAIMS")] == CLAIMED_KEYS
     nodes = js_const(html, "CLF_NODE_DATA")
-    index = list(csv.DictReader(open(derived(claimed, "specter2_index.csv"),
+    index = list(csv.DictReader(open(derived(claimed, "Mini_semantic_index.csv"),
                                      encoding="utf-8")))
     for node, row in enumerate(index):
         assert nodes[str(node)]["scales"]["reviewer"] == stance_for(row[ID], "scales")

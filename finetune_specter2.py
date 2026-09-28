@@ -24,10 +24,10 @@ Before any model loads
 After training
 --------------
   The adapter is written to the configuration's `adapter_out_dir`
-  (default `specter2_finetuned/`), with `training.json` beside it recording the
+  (default `{prefix}_adapter_new/`), with `training.json` beside it recording the
   resolved hyperparameters, the base model, the coupling matrix's digest and
   the pair count.  `embed_specter2.py --finetuned` reads
-  `adapter_dir` (default `finnedtuned_model/`) — a separate key, so training
+  `adapter_dir` (default `{prefix}_adapter/`) — a separate key, so training
   never overwrites the adapter the embedding step is currently using.  Point
   `adapter_dir` at the new directory once a run is worth embedding with.
 

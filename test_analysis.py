@@ -81,12 +81,12 @@ def _built(tmp_path_factory):
     run("csv2csv.py", cwd=root)
     run("embed_tfidf.py", cwd=root)
     run("embed_specter2.py", "--index-only", cwd=root)
-    shutil.copy(derived(root, "tfidf_embeddings.npy"),
-                derived(root, "specter2_embeddings.npy"))
-    rec = json.loads(derived(root, "tfidf_embeddings.record.json").read_text())
+    shutil.copy(derived(root, "Mini_lexical_embeddings.npy"),
+                derived(root, "Mini_semantic_embeddings.npy"))
+    rec = json.loads(derived(root, "Mini_lexical_embeddings.record.json").read_text())
     rec["artifact"] = "semantic_embeddings"
-    rec["array"] = "specter2_embeddings.npy"
-    derived(root, "specter2_embeddings.record.json").write_text(json.dumps(rec))
+    rec["array"] = "Mini_semantic_embeddings.npy"
+    derived(root, "Mini_semantic_embeddings.record.json").write_text(json.dumps(rec))
     corpus = read_csv(derived(root, "Mini.csv"))
     write_csv(derived(root, "Mini_keywords.csv"),
               [{ID: row[ID], "keywords": ";".join(row["abstract"].split()[:4])}
@@ -183,11 +183,11 @@ def swap_record_ids(root: Path, name: str) -> None:
 
 @pytest.mark.parametrize("args", [("--method", "louvain_embeddings"), ()])
 def test_diverged_array_is_refused_before_any_fit(corpus, args):
-    swap_record_ids(corpus, "specter2_embeddings.record.json")
+    swap_record_ids(corpus, "Mini_semantic_embeddings.record.json")
     before = snapshot(corpus)
     result = run("cluster_papers.py", *args, cwd=corpus, expect=2)
     assert "order differs" in result.stderr
-    assert "specter2_embeddings.npy" in result.stderr
+    assert "Mini_semantic_embeddings.npy" in result.stderr
     assert "UMAP reduction" not in result.stdout
     assert "Louvain (" not in result.stdout
     assert "HDBSCAN" not in result.stdout
@@ -195,7 +195,7 @@ def test_diverged_array_is_refused_before_any_fit(corpus, args):
 
 
 def test_array_without_a_build_record_is_refused(corpus):
-    derived(corpus, "specter2_embeddings.record.json").unlink()
+    derived(corpus, "Mini_semantic_embeddings.record.json").unlink()
     before = snapshot(corpus)
     result = run("cluster_papers.py", "--method", "embeddings", cwd=corpus, expect=2)
     assert "no build record" in result.stderr
@@ -203,7 +203,7 @@ def test_array_without_a_build_record_is_refused(corpus):
 
 
 def test_topics_refuse_a_diverged_array(corpus):
-    swap_record_ids(corpus, "tfidf_embeddings.record.json")
+    swap_record_ids(corpus, "Mini_lexical_embeddings.record.json")
     before = snapshot(corpus)
     result = run("topic_model.py", "--tfidf", cwd=corpus, expect=2)
     assert "order differs" in result.stderr
@@ -216,7 +216,7 @@ def test_space_method_needs_verified_identifiers(corpus):
     rows = read_csv(table)
     fields = [f for f in rows[0] if f != ID]
     write_csv(table, [{f: r[f] for f in fields} for r in rows], fields)
-    index = derived(corpus, "specter2_index.csv")
+    index = derived(corpus, "Mini_semantic_index.csv")
     rows = read_csv(index)
     fields = [f for f in rows[0] if f != ID]
     write_csv(index, [{f: r[f] for f in fields} for r in rows], fields)
@@ -236,8 +236,8 @@ def test_record_names_space_method_params_and_input(corpus):
     assert entry["space"] == "lexical"
     assert entry["method"] == "louvain"
     assert entry["params"] == {"strategy": "threshold", "threshold": 0.08, "seed": 42}
-    assert entry["input"].endswith("tfidf_embeddings.npy")
-    assert entry["input_sha256"] == sha256(derived(corpus, "tfidf_embeddings.npy"))
+    assert entry["input"].endswith("Mini_lexical_embeddings.npy")
+    assert entry["input_sha256"] == sha256(derived(corpus, "Mini_lexical_embeddings.npy"))
     assert entry["written_by"] == "cluster_papers.py"
     assert entry["written_at"]
 
@@ -285,9 +285,9 @@ def test_topics_record_the_labels_file(corpus):
     run("topic_model.py", "--tfidf", cwd=corpus)
     entry = record(corpus)["columns"]["cluster_topic_tfidf"]
     assert entry["space"] == "lexical" and entry["method"] == "bertopic"
-    assert entry["labels"].endswith("topic_labels_tfidf.json")
-    assert entry["input_sha256"] == sha256(derived(corpus, "tfidf_embeddings.npy"))
-    labels = json.loads(derived(corpus, "topic_labels_tfidf.json").read_text())
+    assert entry["labels"].endswith("Mini_topic_labels_lexical.json")
+    assert entry["input_sha256"] == sha256(derived(corpus, "Mini_lexical_embeddings.npy"))
+    labels = json.loads(derived(corpus, "Mini_topic_labels_lexical.json").read_text())
     assert all(isinstance(v, str) for v in labels.values())   # {id: label}
     assert any(int(t) >= 0 for t in topics_by_id(corpus).values())
 
@@ -302,8 +302,8 @@ def test_topic_documents_are_joined_by_paper_id(corpus, tmp_path):
     run("topic_model.py", "--tfidf", cwd=corpus)
     run("topic_model.py", "--tfidf", cwd=other)
     assert topics_by_id(corpus) == topics_by_id(other)
-    assert derived(corpus, "topic_labels_tfidf.json").read_text() == \
-        derived(other, "topic_labels_tfidf.json").read_text()
+    assert derived(corpus, "Mini_topic_labels_lexical.json").read_text() == \
+        derived(other, "Mini_topic_labels_lexical.json").read_text()
 
 
 def test_topics_refuse_a_paper_missing_from_the_canonical_table(corpus):
@@ -325,7 +325,7 @@ def test_pages_list_lexical_columns(corpus):
     page = page_for(corpus, key)
     assert "<td>Louvain / TF-IDF</td>" in page
     assert "<td>BERTopic (TF-IDF)</td>" in page
-    labels = json.loads(derived(corpus, "topic_labels_tfidf.json").read_text())
+    labels = json.loads(derived(corpus, "Mini_topic_labels_lexical.json").read_text())
     topic = topics_by_id(corpus)[key]
     if int(topic) >= 0:
         assert f"T{topic}: {labels[topic]}" in page
@@ -383,7 +383,7 @@ def test_all_without_identifiers_skips_an_unbuilt_space_before_refusing(corpus):
     """Unbuilt is reported as a skip even when the table has no identifiers;
     the refusal comes from a built space."""
     # Both indexes: with semantic off the lexical index is the authority.
-    for name in (TABLE, "specter2_index.csv", "tfidf_index.csv"):
+    for name in (TABLE, "Mini_semantic_index.csv", "Mini_lexical_index.csv"):
         path = derived(corpus, name)
         rows = read_csv(path)
         fields = [f for f in rows[0] if f != ID]

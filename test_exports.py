@@ -42,11 +42,11 @@ def corpus(_built, tmp_path):
 
 
 def index_ids(root: Path) -> list[str]:
-    return [row[ID] for row in read_csv(derived(root, "specter2_index.csv"))]
+    return [row[ID] for row in read_csv(derived(root, "Mini_semantic_index.csv"))]
 
 
 def semantic_array(root: Path) -> np.ndarray:
-    return np.load(derived(root, "specter2_embeddings.npy"))
+    return np.load(derived(root, "Mini_semantic_embeddings.npy"))
 
 
 def gexf_edges(root: Path) -> dict[frozenset, float]:
@@ -110,17 +110,17 @@ def test_gephi_disabled_space_is_refused(corpus):
 
 
 def test_gephi_unbuilt_space_is_refused(corpus):
-    derived(corpus, "specter2_embeddings.npy").unlink()
+    derived(corpus, "Mini_semantic_embeddings.npy").unlink()
     _refused(corpus, "has no array", "embed_specter2.py")
 
 
 def test_gephi_diverged_space_is_refused(corpus):
-    np.save(derived(corpus, "specter2_embeddings.npy"), semantic_array(corpus)[:-1])
+    np.save(derived(corpus, "Mini_semantic_embeddings.npy"), semantic_array(corpus)[:-1])
     _refused(corpus, "not aligned", "row count differs")
 
 
 def test_gephi_index_without_ids_is_refused(corpus):
-    path = derived(corpus, "specter2_index.csv")
+    path = derived(corpus, "Mini_semantic_index.csv")
     rows = read_csv(path)
     write_csv(path, [{k: v for k, v in row.items() if k != ID} for row in rows])
     _refused(corpus, "migrate_identity.py")
@@ -128,7 +128,7 @@ def test_gephi_index_without_ids_is_refused(corpus):
 
 def test_gephi_year_colours_come_from_the_viewer_bounds(corpus):
     configure(corpus, "\n[viewer]\nyear_min = 2005\nyear_max = 2015\n")
-    path = derived(corpus, "specter2_index.csv")
+    path = derived(corpus, "Mini_semantic_index.csv")
     rows = read_csv(path)
     blank = rows[0][ID]
     rows[0]["year"] = ""
@@ -144,6 +144,28 @@ def test_gephi_year_colours_come_from_the_viewer_bounds(corpus):
     assert rgb(by_year["2005"]) == (30, 100, 220)       # year_min: blue
     assert rgb(by_year["2015"]) == (250, 40, 30)        # year_max: orange
     assert rgb(blank) == (136, 136, 136)                # no year: grey
+
+
+def test_gephi_year_colours_span_the_corpus_when_unset(corpus):
+    """No [viewer] years: the range is the corpus's own min / max year."""
+    assert "year_min" not in (corpus / "corpus.toml").read_text(encoding="utf-8")
+    path = derived(corpus, "Mini_semantic_index.csv")
+    rows = read_csv(path)
+    rows[0]["year"] = ""                                 # blanks are ignored
+    write_csv(path, rows)
+    years = sorted(int(row["year"]) for row in rows[1:])
+    oldest = next(row[ID] for row in rows[1:] if int(row["year"]) == years[0])
+    newest = next(row[ID] for row in rows[1:] if int(row["year"]) == years[-1])
+    assert years[0] < years[-1]
+    run("export_gephi.py", cwd=corpus)
+    graph = nx.read_gexf(derived(corpus, GEXF))
+
+    def rgb(pid):
+        c = graph.nodes[pid]["viz"]["color"]
+        return (int(c["r"]), int(c["g"]), int(c["b"]))
+
+    assert rgb(oldest) == (30, 100, 220)
+    assert rgb(newest) == (250, 40, 30)
 
 
 def test_gephi_other_space_writes_its_own_file(corpus):
@@ -162,7 +184,7 @@ def test_gephi_other_space_writes_its_own_file(corpus):
     assert not semantic.exists()
     assert "threshold >= 0.2" in result.stdout
     graph = nx.read_gexf(derived(corpus, "Mini_graph_tfidf.gexf"))
-    lexical = np.load(derived(corpus, "tfidf_embeddings.npy"))
+    lexical = np.load(derived(corpus, "Mini_lexical_embeddings.npy"))
     expected = graph_construction.threshold_edges(lexical, 0.2)
     assert expected != graph_construction.threshold_edges(lexical, 0.08)
     assert {frozenset(e) for e in graph.edges()} == expected_edges(corpus, expected)

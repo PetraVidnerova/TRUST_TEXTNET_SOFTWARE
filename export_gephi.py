@@ -4,7 +4,8 @@ Export a representation space's similarity graph to GEXF for Gephi.
 Node id:         paper_id (from the index CSV, the authority mapping id → row)
 Node attributes: title, authors, year, doi, openalex_id
 Node viz:        position, colour (by year, bounds from
-                 [viewer].year_min / year_max), size
+                 [viewer].year_min / year_max, or the corpus's own
+                 min / max year where unset), size
 Edge weight:     cosine similarity
 
 The space's array is proven against the index's paper_ids before any layout or
@@ -98,8 +99,8 @@ def main():
         print(f"  note: --threshold {args.threshold} is ignored — "
               f"[spaces.{space}].strategy = \"knn\"")
 
-    year_min = int(cfg.get("viewer.year_min"))
-    year_max = int(cfg.get("viewer.year_max"))
+    # [viewer].year_min / year_max, or the corpus's own range where unset.
+    year_min, year_max = corpus_config.year_range(cfg, [row.get("year") for row in rows])
 
     print("Computing layout…")
     coords, layout_how = graph_layout.coordinates(cfg, space, embeddings, paper_ids)

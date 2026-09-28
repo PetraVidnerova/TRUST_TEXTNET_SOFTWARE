@@ -225,12 +225,12 @@ def copy_lexical_as_semantic(root: Path) -> None:
     true record of the copy, and the alignment guard every consumer applies
     (the viewer included) vouches for it as it would for a real embedding.
     """
-    shutil.copy(derived(root, "tfidf_embeddings.npy"),
-                derived(root, "specter2_embeddings.npy"))
-    rec = json.loads(derived(root, "tfidf_embeddings.record.json").read_text())
+    shutil.copy(derived(root, "Mini_lexical_embeddings.npy"),
+                derived(root, "Mini_semantic_embeddings.npy"))
+    rec = json.loads(derived(root, "Mini_lexical_embeddings.record.json").read_text())
     rec["artifact"] = "semantic_embeddings"
-    rec["array"] = "specter2_embeddings.npy"
-    derived(root, "specter2_embeddings.record.json").write_text(json.dumps(rec))
+    rec["array"] = "Mini_semantic_embeddings.npy"
+    derived(root, "Mini_semantic_embeddings.record.json").write_text(json.dumps(rec))
 
 
 def build_pipeline(root: Path, rows=None, *, deep=False, **kwargs) -> Path:
@@ -270,9 +270,9 @@ def id_to_row(index_path) -> dict[str, int]:
 
 def id_to_vector(root: Path) -> dict[str, tuple]:
     import numpy as np
-    matrix = np.load(derived(root, "tfidf_embeddings.npy"))
+    matrix = np.load(derived(root, "Mini_lexical_embeddings.npy"))
     return {pid: tuple(round(v, 6) for v in matrix[row])
-            for pid, row in id_to_row(derived(root, "tfidf_index.csv")).items()}
+            for pid, row in id_to_row(derived(root, "Mini_lexical_index.csv")).items()}
 
 
 def partition(root: Path, column: str = "cluster_louvain_tfidf") -> set:
@@ -363,7 +363,7 @@ def test_identifier_is_the_first_canonical_field():
 
 
 def test_index_maps_identifier_to_array_row(ordered):
-    index = read_csv(derived(ordered, "tfidf_index.csv"))
+    index = read_csv(derived(ordered, "Mini_lexical_index.csv"))
     assert list(index[0])[:2] == ["row_index", ID]
     assert [int(row["row_index"]) for row in index] == list(range(len(index)))
     assert {row[ID] for row in index} == {r["Key"] for r in SOURCE_ROWS}
@@ -379,8 +379,8 @@ def test_cluster_table_carries_the_identifier(ordered):
 
 def test_shuffling_the_source_really_does_move_the_rows(ordered, reordered):
     """Guards the tests below: without this the comparisons prove nothing."""
-    assert id_to_row(derived(ordered, "tfidf_index.csv")) \
-        != id_to_row(derived(reordered, "tfidf_index.csv"))
+    assert id_to_row(derived(ordered, "Mini_lexical_index.csv")) \
+        != id_to_row(derived(reordered, "Mini_lexical_index.csv"))
 
 
 def test_shuffled_reingest_preserves_paper_to_embedding(ordered, reordered):
@@ -402,7 +402,7 @@ def test_the_connected_corpus_really_is_connected(connected_ordered):
     import networkx as nx
     import numpy as np
     from sklearn.metrics.pairwise import cosine_similarity
-    matrix = np.load(derived(connected_ordered, "tfidf_embeddings.npy"))
+    matrix = np.load(derived(connected_ordered, "Mini_lexical_embeddings.npy"))
     sim = cosine_similarity(matrix)
     G = nx.Graph()
     G.add_nodes_from(range(len(matrix)))
@@ -422,8 +422,8 @@ def test_shuffled_reingest_preserves_paper_to_cluster_when_connected(
     Clustering runs in canonical paper_id order, so permuting the rows cannot
     reach the partition — Louvain sees the same node order either way.
     """
-    assert id_to_row(derived(connected_ordered, "tfidf_index.csv")) \
-        != id_to_row(derived(connected_reordered, "tfidf_index.csv"))
+    assert id_to_row(derived(connected_ordered, "Mini_lexical_index.csv")) \
+        != id_to_row(derived(connected_reordered, "Mini_lexical_index.csv"))
     assert partition(connected_ordered) == partition(connected_reordered)
 
 
@@ -500,7 +500,7 @@ def test_topic_model_survives_the_reingest(connected_ordered, connected_reordere
 def test_topic_labels_are_written_for_both_orders(connected_ordered,
                                                   connected_reordered):
     import json
-    labels = [json.loads(derived(root, "topic_labels_tfidf.json")
+    labels = [json.loads(derived(root, "Mini_topic_labels_lexical.json")
                          .read_text(encoding="utf-8"))
               for root in (connected_ordered, connected_reordered)]
     assert labels[0] == labels[1]
@@ -573,7 +573,7 @@ def test_every_graph_link_resolves_to_a_page(ordered):
     html = graph_of(ordered)
     linked = js_const(html, "PAPER_PAGES")
     assert linked == [f"{row[ID]}.html"
-                      for row in read_csv(derived(ordered, "specter2_index.csv"))]
+                      for row in read_csv(derived(ordered, "Mini_semantic_index.csv"))]
     for name in linked:
         assert (derived(ordered, "papers") / name).is_file()
 
@@ -586,7 +586,7 @@ def test_graph_annotations_land_on_the_right_paper(fixture, request):
     root = request.getfixturevalue(fixture)
     html = graph_of(root)
     clf = js_const(html, "CLF_NODE_DATA")
-    index = read_csv(derived(root, "specter2_index.csv"))
+    index = read_csv(derived(root, "Mini_semantic_index.csv"))
 
     assert len(clf) == len(index), "some paper has no classification"
     for node, row in enumerate(index):
@@ -619,8 +619,8 @@ def test_graph_edge_pools_are_the_configured_spaces_edges(ordered):
     cfg = corpus_config.load_config(cwd=root)
 
     pools = js_const(html, "POOLS")
-    for mode, space, array in [("sim", "semantic", "specter2_embeddings.npy"),
-                               ("tfidf", "lexical", "tfidf_embeddings.npy")]:
+    for mode, space, array in [("sim", "semantic", "Mini_semantic_embeddings.npy"),
+                               ("tfidf", "lexical", "Mini_lexical_embeddings.npy")]:
         embeddings = np.load(derived(root, array)).astype(np.float32)
         expected = [[i, j, round(w, 4)] for i, j, w in
                     graph_construction.edges_for_space(
@@ -765,7 +765,7 @@ def strip_ids(path: Path) -> None:
 
 def make_legacy(root: Path) -> dict[str, str]:
     for name in ("Mini.csv", "Mini_openalex.csv", "Mini_keywords.csv",
-                 "tfidf_index.csv", "specter2_index.csv", "Mini_clusters.csv"):
+                 "Mini_lexical_index.csv", "Mini_semantic_index.csv", "Mini_clusters.csv"):
         if derived(root, name).exists():
             strip_ids(derived(root, name))
     return digests(root)
@@ -773,11 +773,11 @@ def make_legacy(root: Path) -> dict[str, str]:
 
 def test_legacy_tables_get_identifiers_without_touching_any_array(ordered):
     before = make_legacy(ordered)
-    assert ID not in read_csv(derived(ordered, "tfidf_index.csv"))[0]
+    assert ID not in read_csv(derived(ordered, "Mini_lexical_index.csv"))[0]
 
     run("migrate_identity.py", cwd=ordered)
 
-    index = read_csv(derived(ordered, "tfidf_index.csv"))
+    index = read_csv(derived(ordered, "Mini_lexical_index.csv"))
     assert [row[ID] for row in index] == [r["Key"] for r in SOURCE_ROWS]
     clusters = read_csv(derived(ordered, "Mini_clusters.csv"))
     assert [row[ID] for row in clusters] == [r["Key"] for r in SOURCE_ROWS]
@@ -801,9 +801,9 @@ def test_migration_is_idempotent(ordered):
 
 def test_migration_stops_when_the_index_order_disagrees(ordered):
     make_legacy(ordered)
-    index = read_csv(derived(ordered, "specter2_index.csv"))
+    index = read_csv(derived(ordered, "Mini_semantic_index.csv"))
     index[0], index[1] = index[1], index[0]
-    write_csv(derived(ordered, "specter2_index.csv"), index)
+    write_csv(derived(ordered, "Mini_semantic_index.csv"), index)
 
     result = run("migrate_identity.py", cwd=ordered, expect=2)
     # Which column it names depends on VERIFY_COLUMNS' order; that the two
@@ -812,7 +812,7 @@ def test_migration_stops_when_the_index_order_disagrees(ordered):
     assert "row 0:" in result.stdout and "row 1:" in result.stdout
     assert "Refusing to guess" in result.stdout
     # the table it refused on is untouched
-    assert read_csv(derived(ordered, "specter2_index.csv")) == index
+    assert read_csv(derived(ordered, "Mini_semantic_index.csv")) == index
 
 
 def test_check_mode_writes_nothing(ordered):
@@ -830,8 +830,8 @@ def test_check_mode_writes_nothing(ordered):
 
 # Both embedders write an index; the semantic one is what donates identity to
 # every other table, so neither may be left untested.
-EMBEDDERS = [("embed_tfidf.py", "tfidf_index.csv"),
-             ("embed_specter2.py", "specter2_index.csv")]
+EMBEDDERS = [("embed_tfidf.py", "Mini_lexical_index.csv"),
+             ("embed_specter2.py", "Mini_semantic_index.csv")]
 
 
 @pytest.mark.parametrize("script,index_name", EMBEDDERS)
@@ -879,7 +879,7 @@ def test_full_embed_accepts_a_corpus_that_gained_a_paper(ordered):
 
     run("embed_tfidf.py", cwd=ordered)
 
-    index = read_csv(derived(ordered, "tfidf_index.csv"))
+    index = read_csv(derived(ordered, "Mini_lexical_index.csv"))
     assert len(index) == len(rows)
     assert "NEWPAPER" in {row[ID] for row in index}
 

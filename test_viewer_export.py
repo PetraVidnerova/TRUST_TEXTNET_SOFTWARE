@@ -66,10 +66,10 @@ abstract = "Abstract Note"
 # cannot land inside [source.fields] by accident.
 
 # Artifact filenames for the "Synthetic" prefix, as corpus_config renders them.
-SEMANTIC = "specter2_embeddings.npy"
-FINETUNED = "specter2finetuned_embeddings.npy"
-LEXICAL = "tfidf_embeddings.npy"
-INDEX = "specter2_index.csv"
+SEMANTIC = "Synthetic_semantic_embeddings.npy"
+FINETUNED = "Synthetic_finetuned_embeddings.npy"
+LEXICAL = "Synthetic_lexical_embeddings.npy"
+INDEX = "Synthetic_semantic_index.csv"
 
 
 # ── a synthetic corpus on disk ───────────────────────────────────────────────
@@ -642,9 +642,55 @@ def test_nodes_colours_and_labels_are_unchanged(tmp_path):
                for node in page.nodes)
 
 
+# ── year colours ─────────────────────────────────────────────────────────────
+
+BLUE, ORANGE = "#1e64dc", "#fa281e"          # year_min, year_max
+
+
+def _colour_by_year(page: Page) -> dict[str, set[str]]:
+    by_year: dict[str, set[str]] = {}
+    for node in page.nodes:
+        by_year.setdefault(node["label"], set()).add(node["color"])
+    return by_year
+
+
+def test_unset_years_span_the_corpus_own_range(tmp_path):
+    """No [viewer] years: the oldest paper is blue, the newest orange."""
+    page = exported(tmp_path, 40)                # years 1990 … 2019
+    by_year = _colour_by_year(page)
+    assert by_year["1990"] == {BLUE}
+    assert by_year["2019"] == {ORANGE}
+
+
+def test_configured_years_drive_the_colours(tmp_path):
+    page = exported(tmp_path, 40, config="[viewer]\nyear_min = 2000\nyear_max = 2010\n")
+    by_year = _colour_by_year(page)
+    assert by_year["2000"] == {BLUE}
+    assert by_year["2010"] == {ORANGE}
+    assert by_year["1990"] == {BLUE}             # clamped below the range
+    assert by_year["2019"] == {ORANGE}           # clamped above it
+
+
+def test_a_corpus_of_one_year_exports(tmp_path):
+    build_corpus(tmp_path, 40)
+    with open(tmp_path / INDEX, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        fields, rows = reader.fieldnames, list(reader)
+    for row in rows:
+        row["year"] = "2001"
+    with open(tmp_path / INDEX, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+    export(tmp_path)
+    page = Page(tmp_path / "graph.html")
+    assert _colour_by_year(page) == {"2001": {BLUE}}
+
+
 # ── the layout cache ─────────────────────────────────────────────────────────
 
 def test_the_layout_cache_is_keyed_by_paper_id(tmp_path):
+    (tmp_path / "corpus.toml").write_text(BASE_CONFIG, encoding="utf-8")
     cfg = load_config(cwd=tmp_path)
     ids = [f"P{i:03d}" for i in range(12)]
     coords = np.arange(24, dtype=np.float64).reshape((12, 2))
@@ -661,6 +707,7 @@ def test_the_layout_cache_is_keyed_by_paper_id(tmp_path):
 
 def test_a_cache_that_is_not_this_corpus_is_recomputed(tmp_path):
     """Cache absent, or its paper_ids differ: recomputed and rewritten."""
+    (tmp_path / "corpus.toml").write_text(BASE_CONFIG, encoding="utf-8")
     cfg = load_config(cwd=tmp_path)
     path = graph_layout.layout_path(cfg, "semantic")
     ids = [f"P{i:03d}" for i in range(12)]
@@ -683,6 +730,7 @@ def test_a_cache_that_is_not_this_corpus_is_recomputed(tmp_path):
 
 def test_the_layout_does_not_depend_on_the_corpus_row_order(tmp_path):
     """Laid out in canonical paper_id order: a shuffle moves no paper."""
+    (tmp_path / "corpus.toml").write_text(BASE_CONFIG, encoding="utf-8")
     cfg = load_config(cwd=tmp_path)
     n = 40
     emb = embeddings(n, d=8, seed=5)
@@ -719,6 +767,7 @@ def test_an_unusable_cache_is_a_miss_not_a_crash(tmp_path):
 # ── configuration ────────────────────────────────────────────────────────────
 
 def test_the_defaults_leave_a_small_corpus_exactly_as_it_was(tmp_path):
+    (tmp_path / "corpus.toml").write_text(BASE_CONFIG, encoding="utf-8")
     cfg = load_config(cwd=tmp_path)
     # Every gate sits above ARTCON's 704 papers and its densest pool (98,632
     # semantic edges at viewer_min), so none of them fires for it.
@@ -757,6 +806,7 @@ def test_a_misspelt_viewer_key_is_warned_about(tmp_path, capsys):
 
 
 def test_every_space_has_its_own_layout_cache(tmp_path):
+    (tmp_path / "corpus.toml").write_text(BASE_CONFIG, encoding="utf-8")
     cfg = load_config(cwd=tmp_path)
     paths = {space: graph_layout.layout_path(cfg, space)
              for space in graph_layout.LAYOUT_ARTIFACTS}
