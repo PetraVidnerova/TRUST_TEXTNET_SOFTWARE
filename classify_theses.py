@@ -43,7 +43,11 @@ def load_pipeline(model: str):
     from transformers import pipeline
     print(f"Loading {model}…")
     device = 0 if torch.cuda.is_available() else -1
-    pipe = pipeline("zero-shot-classification", model=model, device=device)
+    try:
+        pipe = pipeline("zero-shot-classification", model=model, device=device)
+    except Exception as exc:                  # any failure is a stated refusal
+        corpus_config.fail(corpus_config.model_load_failure(
+            f"the NLI model {model!r} ([annotation].nli_model)", exc))
     print(f"  Running on: {'GPU' if device == 0 else 'CPU'}")
     return pipe
 

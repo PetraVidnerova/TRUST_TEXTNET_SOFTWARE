@@ -382,7 +382,8 @@ def test_a_corrupt_record_is_replaced_by_a_valid_one(corpus):
 def test_all_without_identifiers_skips_an_unbuilt_space_before_refusing(corpus):
     """Unbuilt is reported as a skip even when the table has no identifiers;
     the refusal comes from a built space."""
-    for name in (TABLE, "specter2_index.csv"):
+    # Both indexes: with semantic off the lexical index is the authority.
+    for name in (TABLE, "specter2_index.csv", "tfidf_index.csv"):
         path = derived(corpus, name)
         rows = read_csv(path)
         fields = [f for f in rows[0] if f != ID]

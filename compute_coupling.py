@@ -24,11 +24,15 @@ Output (paths from the corpus configuration):
     "coupling_record" — build record: the paper_id sequence the matrix rows hold
     "coupling_csv"    — non-zero pairs: idx_i, idx_j, paper_id_i, paper_id_j, score
 
+A missing corpus table, references CSV or an empty one is a stated refusal,
+naming the script that produces it, before anything is written.
+
 Usage:
     uv run python3 compute_coupling.py
     uv run python3 compute_coupling.py --config other_corpus.toml
 """
 import argparse
+import os
 from collections import defaultdict
 
 import numpy as np
@@ -60,6 +64,9 @@ def load_papers(cfg) -> tuple[list[dict], str]:
         rows, path = paper_identity.corpus_rows(cfg)
     except paper_identity.IdentityError as exc:
         corpus_config.fail(str(exc))
+    if not rows:
+        corpus_config.fail(f"{path} holds no papers — nothing to couple; re-run "
+                           "csv2csv.py on a non-empty source export")
     gap = paper_identity.id_gap(rows, path)
     if gap:
         corpus_config.fail(f"{gap} — cannot say which paper each coupling-matrix "
@@ -73,7 +80,22 @@ def load_papers(cfg) -> tuple[list[dict], str]:
 
 
 def load_references(cfg) -> pd.DataFrame:
-    return pd.read_csv(cfg.artifact("references")).fillna("")
+    """The fetched reference lists, or a stated refusal naming their producer."""
+    path = cfg.artifact("references")
+    if not os.path.exists(path):
+        corpus_config.fail(f"{path} not found — the coupling matrix is built from "
+                           "the papers' reference lists; run fetch_references.py "
+                           "first (it needs [openalex].contact and network access)")
+    try:
+        refs = pd.read_csv(path).fillna("")
+    except pd.errors.EmptyDataError:
+        refs = pd.DataFrame()
+    if refs.empty or not {"openalex_id", "references"} <= set(refs.columns):
+        corpus_config.fail(
+            f"{path} holds no reference rows — either no paper has an OpenAlex "
+            "id (see find_openalex_ids.py and its match_method column), or "
+            "fetch_references.py has not completed (re-run it)")
+    return refs
 
 
 def _report_reference_gaps(id_to_rows, status_by_id, printer) -> None:

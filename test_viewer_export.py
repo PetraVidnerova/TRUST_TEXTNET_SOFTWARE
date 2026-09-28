@@ -29,6 +29,7 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
+import alignment
 import corpus_config
 import graph_layout
 import paper_identity
@@ -107,11 +108,18 @@ def build_corpus(root: Path, n: int, *, config: str = "", d: int = 12,
         writer.writerows(rows)
     paper_identity.write_index(str(root / INDEX), rows)
 
-    np.save(root / SEMANTIC, embeddings(n, d, seed, shift))
+    # Every array gets its build record: the viewer takes each space through
+    # the alignment guard, which refuses an unrecorded array.
+    cfg = load_config(root / "corpus.toml")
+    ids = [row[paper_identity.ID_COLUMN] for row in rows]
+    arrays = [("semantic_embeddings", SEMANTIC, seed)]
     if finetuned:
-        np.save(root / FINETUNED, embeddings(n, d, seed + 100, shift))
+        arrays.append(("finetuned_embeddings", FINETUNED, seed + 100))
     if lexical:
-        np.save(root / LEXICAL, embeddings(n, d, seed + 200, shift))
+        arrays.append(("lexical_embeddings", LEXICAL, seed + 200))
+    for key, name, array_seed in arrays:
+        np.save(root / name, embeddings(n, d, array_seed, shift))
+        alignment.write_build_record(cfg, key, ids, source="test")
 
     if keywords:
         with open(root / "Synthetic_keywords.csv", "w", newline="",

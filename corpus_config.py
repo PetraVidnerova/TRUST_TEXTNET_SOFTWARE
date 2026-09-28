@@ -1025,6 +1025,38 @@ def fail(message: str) -> None:
     raise SystemExit(2)
 
 
+def model_load_failure(what: str, exc: BaseException, *,
+                       local: bool = False) -> str:
+    """The refusal for a model that could not be loaded.
+
+    Names the model and ``HF_HUB_OFFLINE``: offline, a model missing from the
+    local HuggingFace cache cannot be fetched, and that is the usual cause.
+    The framework never sets the variable itself, never retries and never
+    falls back to another model — it says what failed and stops.
+
+    An ImportError is a missing library, not a missing model; ``local`` marks
+    a model read from a local directory, which no cache or download concerns.
+    """
+    detail = (str(exc).strip().splitlines() or [""])[0]
+    if isinstance(exc, ImportError):
+        return (f"cannot load {what}: missing dependency — {type(exc).__name__}: "
+                f"{detail}; run uv sync. Nothing was written")
+    if local:
+        return (f"cannot load {what}: {type(exc).__name__}: {detail} — the "
+                "directory is unreadable or incomplete; re-run the step that "
+                "wrote it, or point the configuration at a complete one. "
+                "Nothing was written; no other model was tried")
+    offline = os.environ.get("HF_HUB_OFFLINE", "")
+    state = (f"HF_HUB_OFFLINE={offline} is set, so nothing can be downloaded"
+             if offline and offline.lower() not in ("0", "false", "no", "")
+             else "HF_HUB_OFFLINE is not set, so the download itself failed")
+    return (f"cannot load {what}: {type(exc).__name__}: {detail} — {state}. "
+            "Put the model in the local HuggingFace cache by running this once "
+            "with network access and HF_HUB_OFFLINE unset (or point the "
+            "configuration at a model that is cached). Nothing was written; no "
+            "other model was tried")
+
+
 if __name__ == "__main__":                                       # pragma: no cover
     # `uv run python3 corpus_config.py` prints what the pipeline would use.
     cfg = load_or_exit()

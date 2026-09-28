@@ -340,6 +340,14 @@ def main():
     corpus_config.add_config_argument(parser)
     parser.parse_args()
 
+    # Both inputs are stated refusals when absent, before anything is written.
+    if not os.path.exists(CLUSTERS_FILE):
+        corpus_config.fail(f"{CLUSTERS_FILE} not found — the pages list each "
+                           "paper's clusters; run cluster_papers.py first")
+    if not os.path.exists(CANONICAL_FILE):
+        corpus_config.fail(f"{CANONICAL_FILE} not found — the pages carry its "
+                           "abstracts; run csv2csv.py first")
+
     print("Loading data…")
     df = pd.read_csv(CLUSTERS_FILE, dtype={paper_identity.ID_COLUMN: str})
 
@@ -360,23 +368,25 @@ def main():
               "filenames; run migrate_identity.py to attach identifiers to the "
               "existing artifacts without recomputing anything")
     if len(page_files) != len(df):
+        index_file = paper_identity.index_path(CFG) or "the index"
         corpus_config.fail(
-            f"{CLUSTERS_FILE} has {len(df)} rows but {CFG.artifact('index')} "
+            f"{CLUSTERS_FILE} has {len(df)} rows but {index_file} "
             f"names {len(page_files)} papers — they describe different corpora, "
             "so the pages cannot be named; re-run the pipeline from ingest")
 
     # The abstract comes from the canonical CSV (the cluster file lacks it),
-    # joined on paper_id wherever both tables carry one.
-    if os.path.exists(CANONICAL_FILE):
-        df_base = pd.read_csv(CANONICAL_FILE, dtype=str).fillna("")
-        if "abstract" in df_base.columns:
-            ID = paper_identity.ID_COLUMN
-            if ID in df_base.columns and ID in df.columns:
-                by_id = dict(zip(df_base[ID].str.strip(), df_base["abstract"]))
-                df["abstract"] = [by_id.get(str(pid or "").strip(), "")
-                                  for pid in df[ID]]
-            elif len(df_base) == len(df):
-                df["abstract"] = df_base["abstract"].values
+    # joined on paper_id — never paired by position, which would put one
+    # paper's abstract on another's page the moment the two tables disagree.
+    ID = paper_identity.ID_COLUMN
+    df_base = pd.read_csv(CANONICAL_FILE, dtype=str).fillna("")
+    if ID not in df_base.columns or ID not in df.columns:
+        where = CANONICAL_FILE if ID not in df_base.columns else CLUSTERS_FILE
+        corpus_config.fail(f"{where} carries no {ID} column, so the abstracts "
+                           "cannot be joined to the papers — run "
+                           "migrate_identity.py")
+    if "abstract" in df_base.columns:
+        by_id = dict(zip(df_base[ID].str.strip(), df_base["abstract"]))
+        df["abstract"] = [by_id.get(str(pid or "").strip(), "") for pid in df[ID]]
 
     # Annotation is asked about before anything of it is touched: off, no
     # source is opened and no page carries any of it.

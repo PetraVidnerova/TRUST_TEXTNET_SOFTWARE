@@ -26,6 +26,11 @@ This module holds everything that has to agree about identity:
 * :func:`compare_rows` / :func:`verify_index` — the row-for-row check that must
   pass before an existing index is rewritten without its array, so a regenerated
   index can never be silently misaligned with the array beside it.
+* :func:`index_path` — which index CSV is the authority: the semantic space's
+  when that space is enabled and built, otherwise the lexical space's, then the
+  fine-tuned one's.  Every core-path reader of "the index" goes through it, so
+  a corpus without the semantic space still has one (export_gephi.py and
+  comparison.py still read the semantic index directly — deferred).
 * :func:`paper_pages` — the single authority both exporters name per-paper pages
   from, so a link and the file it points at cannot come from different tables.
 * :func:`attach_ids` — attaches identifiers to a legacy table that has none, by
@@ -343,9 +348,9 @@ def attach_ids(rows: Sequence[dict], cfg, *, table: str = "table",
         return rows, "present", []
 
     problems: list[str] = []
-    for path in (cfg.artifact("index"), cfg.artifact("openalex"),
+    for path in (index_path(cfg), cfg.artifact("openalex"),
                  cfg.artifact("canonical")):
-        if not os.path.exists(path):
+        if path is None or not os.path.exists(path):
             continue
         donor = read_table(path)
         gap = id_gap(donor, path)
@@ -383,6 +388,62 @@ def compare_id_sequences(mine: Sequence, theirs: Sequence, *,
     return problems
 
 
+# ── Which index is the authority ─────────────────────────────────────────────
+
+# Where the index authority is looked for, in order: (space, array artifact,
+# index artifact).  Every space's index has the one schema above, so any of them
+# can map identifier to row.  embed_specter2.py writes the "index" artifact for
+# the semantic and the fine-tuned array alike — there is no separate fine-tuned
+# index — so that is the fine-tuned space's index too.  The order differs from
+# export_html.LAYOUT_ORDER (semantic, fine-tuned, lexical) on purpose: identity
+# wants the index most likely to exist — the lexical one needs no model — while
+# the layout wants the space that draws best.
+INDEX_AUTHORITIES = (("semantic", "semantic_embeddings", "index"),
+                     ("lexical", "lexical_embeddings", "lexical_index"),
+                     ("finetuned", "finetuned_embeddings", "index"))
+
+# What builds a space's index, named when there is none.
+INDEX_BUILD_STEPS = "embed_tfidf.py (lexical) or embed_specter2.py (semantic)"
+
+
+def index_authority(cfg) -> tuple[str, str] | None:
+    """``(space, index path)`` of the index that is the authority, or None.
+
+    The first space in :data:`INDEX_AUTHORITIES` that is enabled and built —
+    its array and its index both on disk.  Failing that, the index of the
+    first enabled space that has one without its array (``--index-only``): it
+    is still a projection of the corpus table.  ARTCON, with every space
+    built, resolves to the semantic index exactly as before.
+    """
+    enabled = [(space, array_key, index_key)
+               for space, array_key, index_key in INDEX_AUTHORITIES
+               if cfg.space_enabled(space)]
+    for space, array_key, index_key in enabled:
+        path = cfg.artifact(index_key)
+        if os.path.exists(cfg.artifact(array_key)) and os.path.exists(path):
+            return space, path
+    for space, _, index_key in enabled:
+        path = cfg.artifact(index_key)
+        if os.path.exists(path):
+            return space, path
+    return None
+
+
+def index_path(cfg) -> str | None:
+    """The index CSV that maps identifier to array row, or None when none is built."""
+    found = index_authority(cfg)
+    return found[1] if found else None
+
+
+def no_index_message(cfg) -> str:
+    """Why there is no index, naming the steps that would build one."""
+    looked = ", ".join(sorted({cfg.artifact(key) for space, _, key in INDEX_AUTHORITIES
+                               if cfg.space_enabled(space)})) or "none — every space is disabled"
+    return ("no representation space is built, so there is no index mapping "
+            f"papers to array rows (looked for: {looked}) — build one with "
+            f"{INDEX_BUILD_STEPS}")
+
+
 def verify_alignment_with_index(rows: Sequence[dict], cfg, *,
                                 table: str = "table") -> list[str]:
     """Check that ``rows`` occupy the same order as the index, identifier by identifier.
@@ -396,18 +457,18 @@ def verify_alignment_with_index(rows: Sequence[dict], cfg, *,
     lets the caller decide between refusing and falling back, rather than having
     the check pass unconditionally in exactly the case that matters.
     """
-    index_path = cfg.artifact("index")
-    if not os.path.exists(index_path):
-        return [f"{index_path} does not exist — cannot verify that {table} is "
+    index_path_ = index_path(cfg)
+    if index_path_ is None:
+        return [f"{no_index_message(cfg)} — cannot verify that {table} is "
                 "aligned with the index"]
-    index = read_table(index_path)
-    for gap in (id_gap(index, index_path), id_gap(list(rows), table)):
+    index = read_table(index_path_)
+    for gap in (id_gap(index, index_path_), id_gap(list(rows), table)):
         if gap:
             return [f"{gap} — cannot verify that {table} is aligned with the index"]
 
     return compare_id_sequences([row.get(ID_COLUMN) for row in rows],
                                 [row.get(ID_COLUMN) for row in index],
-                                left=table, right=index_path)
+                                left=table, right=index_path_)
 
 
 def ensure_frame_identity(df, cfg, *, table: str = "table", strict: bool = False):
@@ -522,9 +583,9 @@ def paper_pages(cfg) -> tuple[list[str], list[str], str | None]:
     identity existed and ``problem`` says why, so the caller can say so out loud
     instead of silently producing links to files nothing writes.
     """
-    path = cfg.artifact("index")
-    if not os.path.exists(path):
-        return [], [], f"{path} not found — cannot name per-paper pages"
+    path = index_path(cfg)
+    if path is None:
+        return [], [], f"{no_index_message(cfg)} — cannot name per-paper pages"
     rows = read_table(path)
     gap = id_gap(rows, path)
     if gap:

@@ -218,6 +218,21 @@ def derived(root: Path, name: str) -> Path:
     return root / "derived" / name
 
 
+def copy_lexical_as_semantic(root: Path) -> None:
+    """Stand the lexical array in for the semantic one, with its own build record.
+
+    Same rows, same order, so the lexical build record — retargeted — is the
+    true record of the copy, and the alignment guard every consumer applies
+    (the viewer included) vouches for it as it would for a real embedding.
+    """
+    shutil.copy(derived(root, "tfidf_embeddings.npy"),
+                derived(root, "specter2_embeddings.npy"))
+    rec = json.loads(derived(root, "tfidf_embeddings.record.json").read_text())
+    rec["artifact"] = "semantic_embeddings"
+    rec["array"] = "specter2_embeddings.npy"
+    derived(root, "specter2_embeddings.record.json").write_text(json.dumps(rec))
+
+
 def build_pipeline(root: Path, rows=None, *, deep=False, **kwargs) -> Path:
     """Ingest → lexical embeddings → clusters → paper pages.
 
@@ -234,8 +249,7 @@ def build_pipeline(root: Path, rows=None, *, deep=False, **kwargs) -> Path:
     # identity to every table below is the real one, not a copy of the TF-IDF
     # index. The semantic *array* is the TF-IDF one, which shares its row order.
     run("embed_specter2.py", "--index-only", cwd=root)
-    shutil.copy(derived(root, "tfidf_embeddings.npy"),
-                derived(root, "specter2_embeddings.npy"))
+    copy_lexical_as_semantic(root)
     run("cluster_papers.py", "--method", "louvain_tfidf", cwd=root)
     if deep:
         run("cluster_papers.py", "--method", "tfidf", cwd=root)

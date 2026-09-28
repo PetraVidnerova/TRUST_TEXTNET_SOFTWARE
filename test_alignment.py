@@ -545,7 +545,7 @@ def test_rebuild_follows_a_corpus_that_gained_a_paper(rebuilt):
 
 def test_rebuild_stops_at_the_failing_stage(rebuilt):
     """Pre-flight passes — every file exists and the corpus is sound — and the
-    coupling script then dies on a reference file with nothing in it."""
+    coupling script then refuses a reference file with nothing in it."""
     derived(rebuilt, "Mini_references.csv").write_text("", encoding="utf-8")
     # the lexical stage must visibly run: take away what it writes
     derived(rebuilt, "tfidf_embeddings.npy").unlink()
@@ -555,8 +555,9 @@ def test_rebuild_stops_at_the_failing_stage(rebuilt):
 
     result = run("rebuild_spaces.py", cwd=rebuilt, expect=2)
     assert "rebuild not started" not in result.stderr
+    assert "holds no reference rows — either no paper has an OpenAlex id" in result.stderr
     assert "stopped at stage 'coupling matrix' (compute_coupling.py): " \
-           "exited with status 1" in result.stderr
+           "exited with status 2" in result.stderr
     assert "not run: 'alignment guard'" in result.stderr
     assert "stage 3/3" not in result.stdout
     assert "Alignment guard" not in result.stdout + result.stderr

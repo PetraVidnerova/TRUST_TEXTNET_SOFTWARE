@@ -19,7 +19,10 @@ Output:
 The space is asked for by name, so it is refused — before anything is fitted
 or written — when `[spaces.<name>].enabled` is false, when its array has not
 been built, or when the array's build record does not match the clusters
-table's paper_id sequence.  Each document is the abstract of the paper in that
+table's paper_id sequence.  Without a clusters table the index is used —
+the semantic space's, or the lexical one's when that is the only space built
+(paper_identity.index_path).  --tfidf fits on the precomputed lexical vectors,
+so no model is downloaded.  Each document is the abstract of the paper in that
 table row, joined from the canonical table on paper_id; a paper missing from
 the canonical table is refused.  A disabled space's stale columns are dropped.
 
@@ -53,7 +56,6 @@ ID = paper_identity.ID_COLUMN
 ID_DTYPE = {ID: str}
 
 CANONICAL_FILE     = CFG.artifact("canonical")
-INDEX_FILE         = CFG.artifact("index")
 CLUSTERS_FILE      = CFG.artifact("clusters")
 
 # UMAP settings (same as cluster_papers.py for consistency)
@@ -114,10 +116,18 @@ def main():
     # The topic column lands in the clusters table, so that table's paper_id
     # sequence is what the array is proven against and what the documents
     # follow: row i of the array, document i and table row i are one paper.
-    if pd.io.common.file_exists(CLUSTERS_FILE):
+    # Without a clusters table it is the index — whichever space's index is
+    # the authority (paper_identity.index_path), so a corpus without the
+    # semantic space still has one.
+    if os.path.exists(CLUSTERS_FILE):
         clusters_table = CLUSTERS_FILE
     else:
-        clusters_table = INDEX_FILE
+        clusters_table = paper_identity.index_path(CFG)
+        if clusters_table is None:
+            corpus_config.fail(paper_identity.no_index_message(CFG))
+    if not os.path.exists(CANONICAL_FILE):
+        corpus_config.fail(f"{CANONICAL_FILE} not found — the documents are "
+                           "its abstracts; run csv2csv.py first")
     clusters_df = pd.read_csv(clusters_table, dtype=ID_DTYPE)
     clusters_df, how, problems = paper_identity.ensure_frame_identity(
         clusters_df, CFG, table=clusters_table)

@@ -10,6 +10,11 @@ to the configured "finetuned_embeddings" artifact, the file the clustering and
 topic steps expect. The adapter directory is a single configuration key, shared
 with finetune_specter2.py, so the writer and reader cannot disagree about it.
 
+A model that cannot be loaded — offline (HF_HUB_OFFLINE=1) and not in the
+local HuggingFace cache, above all — is refused naming the model and
+HF_HUB_OFFLINE, before any array or index is written.  The script never sets
+HF_HUB_OFFLINE itself, never retries and never falls back to another model.
+
 Use --index-only to (re)write just the index CSV from the corpus table: it is a
 projection of those rows, so no model is loaded, no GPU is needed and no array is
 read or written. An index already on disk is verified row-for-row on title and
@@ -23,6 +28,7 @@ Usage:
     uv run python3 embed_specter2.py --config other_corpus.toml
 """
 import argparse
+import os
 
 import numpy as np
 from tqdm import tqdm
@@ -43,21 +49,50 @@ ADAPTER       = str(CFG.get("spaces.semantic.adapter"))   # proximity adapter
 FT_ADAPTER    = CFG.artifact("adapter_dir")  # fine-tuned LoRA adapter directory
 
 
-def load_model(finetuned=False):
-    # torch and the model libraries are imported here, not at module scope, so
-    # --index-only needs neither them nor a model download.
-    import torch
+def _load_base():
+    """The base model and its tokenizer — the one place weights are fetched.
+
+    The model libraries are imported here, not at module scope, so --index-only
+    needs neither them nor a model download.
+    """
     from transformers import AutoTokenizer
     from adapters import AutoAdapterModel
+    return (AutoTokenizer.from_pretrained(BASE_MODEL),
+            AutoAdapterModel.from_pretrained(BASE_MODEL))
 
-    tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL)
-    model = AutoAdapterModel.from_pretrained(BASE_MODEL)
-    if finetuned:
-        print(f"Loading fine-tuned SPECTER2 adapter from {FT_ADAPTER}/ ...")
-        model.load_adapter(FT_ADAPTER, load_as="coupling_lora", set_active=True)
-    else:
-        print("Loading SPECTER2 model and proximity adapter...")
-        model.load_adapter(ADAPTER, source="hf", load_as="specter2", set_active=True)
+
+def load_model(finetuned=False):
+    """Load the model, or refuse naming it — before anything is written.
+
+    A model that cannot be loaded (offline and not cached, above all) is a
+    stated refusal naming the model and HF_HUB_OFFLINE; nothing else is tried.
+    """
+    if finetuned and not os.path.isdir(FT_ADAPTER):
+        corpus_config.fail(
+            f"no fine-tuned adapter at {FT_ADAPTER}/ ([artifacts].adapter_dir) — "
+            "train one with finetune_specter2.py and point adapter_dir at it")
+    try:
+        tokenizer, model = _load_base()
+    except Exception as exc:                  # any failure is a stated refusal
+        corpus_config.fail(corpus_config.model_load_failure(
+            f"the base model {BASE_MODEL!r} ([spaces.semantic].base_model)", exc))
+    try:
+        if finetuned:
+            print(f"Loading fine-tuned SPECTER2 adapter from {FT_ADAPTER}/ ...")
+            model.load_adapter(FT_ADAPTER, load_as="coupling_lora", set_active=True)
+        else:
+            print("Loading SPECTER2 model and proximity adapter...")
+            model.load_adapter(ADAPTER, source="hf", load_as="specter2",
+                               set_active=True)
+    except Exception as exc:
+        what = (f"the fine-tuned adapter {FT_ADAPTER}/ ([artifacts].adapter_dir, "
+                "written by finetune_specter2.py)"
+                if finetuned else
+                f"the adapter {ADAPTER!r} ([spaces.semantic].adapter)")
+        corpus_config.fail(corpus_config.model_load_failure(
+            what, exc, local=finetuned))
+
+    import torch
     model.eval()
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model.to(device)
@@ -133,8 +168,10 @@ def main():
               "no embedding array touched")
         return
 
-    tokenizer, model, device = load_model(finetuned=args.finetuned)
+    # The corpus first: a missing one is refused without touching a model.
+    # Then the model — refused, naming it, before the index or array is written.
     rows, source = load_rows()
+    tokenizer, model, device = load_model(finetuned=args.finetuned)
 
     # Build input texts: title + SEP + abstract
     texts = [

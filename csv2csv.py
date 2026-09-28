@@ -58,6 +58,13 @@ def main():
     id_column = mapping[corpus_config.PAPER_ID_FIELD]
 
     print(f"Reading {source}...")
+    if source == ZOTERO_IN:
+        print(f"  abstract backfill used: {ZOTERO_IN} is the source export with "
+              "missing abstracts filled in by fetch_abstracts.py")
+    else:
+        print(f"  abstract backfill not used: {ZOTERO_IN or '(none configured)'} "
+              "does not exist (fetch_abstracts.py has not run — it is optional "
+              "and needs network access); reading the source export as it is")
     with open(source, newline="", encoding="utf-8-sig") as fin:
         reader = csv.DictReader(fin)
         # The identifier column is the one whose absence cannot be a warning:

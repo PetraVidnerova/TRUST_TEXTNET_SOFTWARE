@@ -7,6 +7,9 @@ abstracts).  The model, batch size and confidence floor come from
 Output: the configured "keywords" artifact — the input CSV plus a 'keywords'
 column (semicolon-separated).
 
+A missing or empty corpus table, or a model that cannot be loaded (offline
+and not cached, say), is a stated refusal before anything is written.
+
 Usage:
     uv run python3 extract_keywords.py
     uv run python3 extract_keywords.py --config other_corpus.toml
@@ -30,14 +33,19 @@ MIN_SCORE = float(CFG.get("keyphrases.min_score", 0.5))
 
 
 def load_pipeline():
+    """The keyphrase model, or a stated refusal naming it and HF_HUB_OFFLINE."""
     print(f"Loading model {MODEL}…")
     device = 0 if torch.cuda.is_available() else -1
-    pipe = pipeline(
-        "token-classification",
-        model=MODEL,
-        aggregation_strategy="simple",
-        device=device,
-    )
+    try:
+        pipe = pipeline(
+            "token-classification",
+            model=MODEL,
+            aggregation_strategy="simple",
+            device=device,
+        )
+    except Exception as exc:                  # any failure is a stated refusal
+        corpus_config.fail(corpus_config.model_load_failure(
+            f"the keyphrase model {MODEL!r} ([keyphrases].model)", exc))
     print(f"  Running on: {'GPU' if device == 0 else 'CPU'}")
     return pipe
 
@@ -65,9 +73,16 @@ def main():
     parser.parse_args()
 
     path = INPUT if os.path.exists(INPUT) else FALLBACK
+    if not os.path.exists(path):
+        corpus_config.fail(f"no corpus table to extract keyphrases from: neither "
+                           f"{INPUT} nor {FALLBACK} exists — run csv2csv.py first")
     print(f"Loading entries from {path}…")
     with open(path, encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
+    if not rows:
+        corpus_config.fail(f"{path} holds no papers — nothing to extract "
+                           "keyphrases from; re-run csv2csv.py on a non-empty "
+                           "source export")
 
     pipe = load_pipeline()
 

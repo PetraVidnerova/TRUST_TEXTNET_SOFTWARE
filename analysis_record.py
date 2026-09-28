@@ -117,7 +117,8 @@ class SpaceArray:
 
 
 def check_space(cfg, space: str, table_ids, *, requested: bool,
-                table: str = "the clusters table") -> str | alignment.Check:
+                table: str = "the clusters table",
+                skip_diverged: bool = False) -> str | alignment.Check:
     """Prove ``space``'s array against ``table_ids``, loading nothing.
 
     Returns the passing :class:`alignment.Check`, or — for a space that is
@@ -125,7 +126,18 @@ def check_space(cfg, space: str, table_ids, *, requested: bool,
     skipped.  Everything else is refused through :func:`corpus_config.fail`:
     a disabled or unbuilt space asked for by name, a diverged or unrecorded
     array, and a table whose papers cannot be identified at all.
+
+    ``skip_diverged`` is for a consumer that can leave one space out and still
+    produce something true — the viewer, which omits that mode.  There a
+    diverged or unrecorded array, and a table without verified identifiers,
+    return the guard's own reason instead of refusing; the verdict itself is
+    the same.
     """
+    def refuse(reason: str) -> str:
+        if skip_diverged and not requested:
+            return reason
+        corpus_config.fail(reason)
+
     where = f"[spaces.{space}]"
     if not cfg.space_enabled(space):
         reason = f"{where}.enabled = false"
@@ -142,7 +154,7 @@ def check_space(cfg, space: str, table_ids, *, requested: bool,
         return reason
     ids = [str(v or "").strip() for v in (table_ids or [])]
     if not ids or not all(ids):
-        corpus_config.fail(
+        return refuse(
             f"the {space} space cannot be used: {table} carries no verified "
             "paper_id for every row, so its array cannot be proven to describe "
             "these papers in this order — run migrate_identity.py")
@@ -154,7 +166,7 @@ def check_space(cfg, space: str, table_ids, *, requested: bool,
             corpus_config.fail(reason)
         return reason
     if check.failed:
-        corpus_config.fail(
+        return refuse(
             f"the {space} array {check.path} is not aligned with {table}: "
             + "; ".join(check.problems)
             + f" — rebuild it with {BUILD_STEP[space]} "

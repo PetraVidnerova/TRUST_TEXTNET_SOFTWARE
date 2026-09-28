@@ -320,7 +320,11 @@ def main():
 
     # ── Load tokenizer and build texts ──────────────────────────────────────
     print("Loading tokenizer…")
-    tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL)
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL)
+    except Exception as exc:                  # any failure is a stated refusal
+        corpus_config.fail(corpus_config.model_load_failure(
+            f"the base model {BASE_MODEL!r} ([spaces.semantic].base_model)", exc))
     texts = build_texts(plan.rows, plan.paper_ids, tokenizer.sep_token)
     print(f"  {len(texts)} paper texts built")
 
@@ -330,9 +334,17 @@ def main():
 
     # ── Load SPECTER2 + add LoRA adapter ─────────────────────────────────────
     print("Loading SPECTER2…")
-    model = AutoAdapterModel.from_pretrained(BASE_MODEL)
-    model.load_adapter(PROXY_ADAPTER, source="hf",
-                       load_as="specter2_proximity", set_active=True)
+    try:
+        model = AutoAdapterModel.from_pretrained(BASE_MODEL)
+    except Exception as exc:
+        corpus_config.fail(corpus_config.model_load_failure(
+            f"the base model {BASE_MODEL!r} ([spaces.semantic].base_model)", exc))
+    try:
+        model.load_adapter(PROXY_ADAPTER, source="hf",
+                           load_as="specter2_proximity", set_active=True)
+    except Exception as exc:
+        corpus_config.fail(corpus_config.model_load_failure(
+            f"the adapter {PROXY_ADAPTER!r} ([spaces.semantic].adapter)", exc))
 
     lora_cfg = LoRAConfig(
         r=args.lora_rank,

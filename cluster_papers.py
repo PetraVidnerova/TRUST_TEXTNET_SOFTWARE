@@ -4,7 +4,10 @@ Cluster papers using UMAP + HDBSCAN, or Louvain on a similarity graph.
 Feature sources:
   embeddings  — semantic (SPECTER2) embeddings, UMAP → HDBSCAN
   tfidf       — lexical (TF-IDF) embeddings,    UMAP → HDBSCAN
-  keywords    — TF-IDF on extracted keyphrases, UMAP → HDBSCAN
+  keywords    — TF-IDF on extracted keyphrases, UMAP → HDBSCAN.  Needs the
+                keyphrase table (extract_keywords.py): asked for by name
+                without it the method is refused; `all` skips both keyword
+                methods and says why
   stance      — stance vectors over the configured claims (no UMAP needed),
                 HDBSCAN directly.  Only with the annotation plugin on
                 ([annotation].enabled) and its NLI table built
@@ -26,7 +29,9 @@ each paper's nearest neighbours (`[spaces.<name>].strategy`).
 Representation spaces (analysis_record.py): a method computed from a space
 honours `[spaces.<name>].enabled`, and its array is proven against the cluster
 table's `paper_id` sequence with the alignment guard before anything is
-fitted.  Asked for by name, a disabled or unbuilt space is refused; under `all`
+fitted.  A fresh table starts from the index of whichever space is the index
+authority (paper_identity.index_path): the semantic one when it is built,
+otherwise the lexical one, so a lexical-only corpus clusters too.  Asked for by name, a disabled or unbuilt space is refused; under `all`
 it is skipped with the reason printed.  An array that has diverged from the
 table — or has no build record — is refused either way, before any fit, so
 nothing is written.  A disabled space's stale columns are dropped.  A space
@@ -69,8 +74,6 @@ import graph_construction
 import paper_identity
 
 CFG = corpus_config.load_or_exit()
-
-INDEX_FILE         = CFG.artifact("index")
 
 # TF-IDF cosine similarities are far smaller than SPECTER2's (~0.02 median vs
 # ~0.91), so the lexical similarity graph carries its own, much lower threshold.
@@ -132,6 +135,17 @@ def check_donor(df, path, order):
     if problems:
         raise paper_identity.IdentityError(paper_identity.describe_problems(
             problems, f"{path} is not aligned with the corpus table"))
+
+
+KEYWORD_METHODS = ("keywords", "louvain_keywords")
+
+
+def keywords_absent_reason():
+    """Why the keyword methods cannot run, or None when they can."""
+    if os.path.exists(KEYWORDS_FILE):
+        return None
+    return (f"no keyphrases: {KEYWORDS_FILE} does not exist "
+            "(run extract_keywords.py)")
 
 
 def load_keyword_tfidf():
@@ -373,15 +387,32 @@ def main():
             "[annotation].enabled = true and declare [[annotation.claims]] in "
             "the corpus configuration, then run classify_theses.py")
     if args.method == "all" and not annotation_on:
-        print("  stance clustering skipped: annotation is off "
-              "([annotation].enabled = false)")
+        print("cluster_papers.py: stance clustering skipped: annotation is off "
+              "([annotation].enabled = false).")
         wanted.discard("stance")
 
-    # Start from existing clusters file if present so previous results are preserved
+    # The keyword methods read the keyphrase table and nothing else.  Asked for
+    # by name without it they are refused; under `all` they are skipped, said so.
+    keyword_gap = keywords_absent_reason()
+    if keyword_gap:
+        if args.method in KEYWORD_METHODS:
+            corpus_config.fail(f"--method {args.method} needs keyphrases: "
+                               f"{keyword_gap}")
+        for name in KEYWORD_METHODS:
+            if name in wanted:
+                print(f"cluster_papers.py: {name} skipped: {keyword_gap}.")
+                wanted.discard(name)
+
+    # Start from existing clusters file if present so previous results are
+    # preserved; otherwise from the index — whichever space's index is the
+    # authority (paper_identity.index_path), so a corpus without the semantic
+    # space still has one.
     if os.path.exists(OUTPUT_FILE) and requested:
         source_table = OUTPUT_FILE
     else:
-        source_table = INDEX_FILE
+        source_table = paper_identity.index_path(CFG)
+        if source_table is None:
+            corpus_config.fail(paper_identity.no_index_message(CFG))
     index = read_id_table(source_table)
 
     # Carry identity through: the cluster table is what the exporters join
@@ -427,8 +458,14 @@ def main():
             checks[space] = analysis_record.check_space(
                 CFG, space, table_ids, requested=requested, table=source_table)
         if isinstance(checks[space], str):
-            print(f"  {name} skipped: {checks[space]}")
+            print(f"cluster_papers.py: {name} skipped: {checks[space]}.")
             wanted.discard(name)
+
+    if not wanted:
+        corpus_config.fail(
+            "no clustering method can run — every one was skipped above; build "
+            f"a representation space with {paper_identity.INDEX_BUILD_STEPS}, "
+            "or keyphrases with extract_keywords.py")
 
     index = analysis_record.drop_disabled(CFG, index)
 
@@ -494,8 +531,8 @@ def main():
                     f"no stance data to cluster — {annotation.nli_table_path(CFG)} "
                     "is missing or joins no paper; run classify_theses.py")
             else:
-                print("  stance clustering skipped: no NLI stance table to "
-                      "cluster (run classify_theses.py)")
+                print("cluster_papers.py: stance clustering skipped: no NLI "
+                      "stance table to cluster (run classify_theses.py).")
 
     # A refusal from the identity layer is a deliberate stop, not a crash.
     # Methods run in METHOD_COLUMNS order, which is the order their columns

@@ -35,6 +35,14 @@ before it ships:
 * the page draws at most ``[viewer].max_display_edges`` edges — strongest
   first — and says "X of Y" when it has to choose.
 
+Every representation space is optional.  The index is whichever space's is
+the authority (paper_identity.index_path), each array goes through the
+alignment guard (analysis_record.check_space), and a space that is disabled,
+not built or diverged has its mode omitted with the guard's reason.  The
+layout, and the similarity mode the page opens on, come from the first
+available space of semantic, fine-tuned, lexical; with no space at all the
+export is refused.
+
 Every default leaves a small corpus exactly as it was: one self-contained file,
 opened over file:// with no server, at any corpus size.
 
@@ -55,6 +63,7 @@ import numpy as np
 import pandas as pd
 from pyvis.network import Network
 
+import analysis_record
 import annotation
 import corpus_config
 import graph_construction
@@ -63,10 +72,6 @@ import paper_identity
 
 CFG = corpus_config.load_or_exit()
 
-EMBEDDINGS_FILE    = CFG.artifact("semantic_embeddings")
-EMBEDDINGS_FT_FILE = CFG.artifact("finetuned_embeddings")
-TFIDF_FILE         = CFG.artifact("lexical_embeddings")
-INDEX_FILE         = CFG.artifact("index")
 KEYWORDS_FILE      = CFG.artifact("keywords")
 CLUSTERS_FILE      = CFG.artifact("clusters")
 COUPLING_FILE      = CFG.artifact("coupling_npz")
@@ -460,6 +465,29 @@ def build_similarity_edges(embeddings, sim_min, space):
     return edges, None
 
 
+# The order a space is chosen in for the layout and the default graph mode:
+# the first enabled, built space whose array passes the alignment guard.  It
+# differs from paper_identity.INDEX_AUTHORITIES (semantic, lexical,
+# fine-tuned) on purpose: the layout wants the space that draws best, while
+# the index authority wants the index most likely to exist.
+LAYOUT_ORDER = ("semantic", "finetuned", "lexical")
+
+
+def load_space(space: str, table_ids, table: str):
+    """``(array, None)`` for a space the guard vouches for, or ``(None, reason)``.
+
+    Every array goes through analysis_record.check_space — the one guard — so
+    a disabled, unbuilt, diverged or unrecorded space is never drawn: its mode
+    is omitted with the guard's own reason, and the other spaces still export.
+    """
+    check = analysis_record.check_space(CFG, space, table_ids, requested=False,
+                                        table=table, skip_diverged=True)
+    if isinstance(check, str):
+        return None, check
+    print(f"Loading {space} array {check.path}…")
+    return analysis_record.load_checked(check, space).array.astype(np.float32), None
+
+
 def omit(what: str, reason: str):
     """Say out loud why a mode is not in the file, and return an empty pool.
 
@@ -677,15 +705,20 @@ def main():
                         .replace(os.sep, "/") + "/")
 
     print("Loading data…")
-    embeddings = np.load(EMBEDDINGS_FILE).astype(np.float32)
+    # The index maps node id (array row) to paper — whichever space's index is
+    # the authority (paper_identity.index_path), so a corpus without the
+    # semantic space still has one.
+    index_file = paper_identity.index_path(CFG)
+    if index_file is None:
+        corpus_config.fail(paper_identity.no_index_message(CFG))
     index = pd.read_csv(
-        INDEX_FILE, dtype={paper_identity.ID_COLUMN: str}).fillna("")
+        index_file, dtype={paper_identity.ID_COLUMN: str}).fillna("")
 
     # Node id → paper identifier. The index is the authority for this mapping:
     # node ids address the embedding rows, the identifier says which paper each
     # one is, and every join and link below goes through the identifier.
     index, id_how, id_problems = paper_identity.ensure_frame_identity(
-        index, CFG, table=INDEX_FILE)
+        index, CFG, table=index_file)
     for problem in id_problems:
         print(f"  warning: {problem}")
     if id_how not in (None, "present"):
@@ -698,11 +731,14 @@ def main():
         print(f"  warning: {page_problem} — per-paper links fall back to "
               "positional filenames")
     if len(paper_pages) != len(index):
-        print(f"  warning: {INDEX_FILE} named {len(paper_pages)} papers but "
+        print(f"  warning: {index_file} named {len(paper_pages)} papers but "
               f"{len(index)} nodes were loaded — per-paper links fall back to "
               "positional filenames")
         paper_ids = [""] * len(index)
         paper_pages = [f"{i}.html" for i in range(len(index))]
+    # What each space's array is proven against: the index's identifiers.
+    table_ids = ([] if id_problems or paper_identity.ID_COLUMN not in index.columns
+                 else [str(v).strip() for v in index[paper_identity.ID_COLUMN]])
 
     # Annotation is asked about before anything of it is touched: off, no
     # source is opened and the page below carries none of it.
@@ -715,14 +751,26 @@ def main():
     # both printed and shown in the page: an omitted mode with no reason given
     # is indistinguishable from a broken export.
     omissions: dict[str, str] = {}
+    # Why each space is unavailable (disabled, unbuilt, diverged), by space.
+    unavailable: dict[str, str] = {}
+    # The layout and the default mode come from the first available space in
+    # LAYOUT_ORDER; its array is kept for the layout.
+    layout_space, layout_array = None, None
 
-    sim_edges, refusal = build_similarity_edges(embeddings, SIM_PRECOMPUTE_MIN,
-                                                "semantic")
-    if refusal:
-        omissions["sim"] = refusal
-    elif not sim_edges:
-        omissions["sim"] = (f"no pair of papers reaches "
-                            f"[spaces.semantic].viewer_min ({SIM_PRECOMPUTE_MIN})")
+    embeddings, unavailable["semantic"] = load_space("semantic", table_ids,
+                                                     index_file)
+    sim_edges = []
+    if embeddings is not None:
+        layout_space, layout_array = "semantic", embeddings
+        sim_edges, refusal = build_similarity_edges(embeddings,
+                                                    SIM_PRECOMPUTE_MIN, "semantic")
+        if refusal:
+            omissions["sim"] = refusal
+        elif not sim_edges:
+            omissions["sim"] = (f"no pair of papers reaches "
+                                f"[spaces.semantic].viewer_min ({SIM_PRECOMPUTE_MIN})")
+    else:
+        omit("semantic", unavailable["semantic"])
     kw_edges, max_shared, kw_omission = build_keyword_edges(n_nodes)
     if kw_omission:
         omissions["kw"] = kw_omission
@@ -731,21 +779,27 @@ def main():
         omissions["cp"] = cp_omission
 
     sim_edges_ft = []
-    if os.path.exists(EMBEDDINGS_FT_FILE):
-        print("Loading fine-tuned embeddings…")
-        embeddings_ft = np.load(EMBEDDINGS_FT_FILE).astype(np.float32)
+    embeddings_ft, unavailable["finetuned"] = load_space("finetuned", table_ids,
+                                                         index_file)
+    if embeddings_ft is not None:
         sim_edges_ft, refusal = build_similarity_edges(
             embeddings_ft, SIM_PRECOMPUTE_MIN, "finetuned")
         if refusal:
             omissions["sim_ft"] = refusal
+        elif not sim_edges_ft:
+            omissions["sim_ft"] = (f"no pair of papers reaches "
+                                   f"[spaces.semantic].viewer_min ({SIM_PRECOMPUTE_MIN})")
+        if layout_space is None:
+            layout_space, layout_array = "finetuned", embeddings_ft
         del embeddings_ft
     else:
-        print(f"  {EMBEDDINGS_FT_FILE} not found — FT edges disabled.")
+        omit("finetuned", unavailable["finetuned"])
+        omissions["sim_ft"] = unavailable["finetuned"]
 
     tfidf_edges = []
-    if os.path.exists(TFIDF_FILE):
-        print("Loading TF-IDF embeddings…")
-        embeddings_tfidf = np.load(TFIDF_FILE).astype(np.float32)
+    embeddings_tfidf, unavailable["lexical"] = load_space("lexical", table_ids,
+                                                          index_file)
+    if embeddings_tfidf is not None:
         tfidf_edges, refusal = build_similarity_edges(
             embeddings_tfidf, TFIDF_PRECOMPUTE_MIN, "lexical")
         if refusal:
@@ -754,11 +808,21 @@ def main():
             omissions["tfidf"] = (
                 f"no pair of papers reaches [spaces.lexical].viewer_min "
                 f"({TFIDF_PRECOMPUTE_MIN})")
+        if layout_space is None:
+            layout_space, layout_array = "lexical", embeddings_tfidf
         del embeddings_tfidf
     else:
-        omissions["tfidf"] = (f"the lexical space is not built: {TFIDF_FILE} "
-                              "does not exist (run embed_tfidf.py)")
-        print(f"  {TFIDF_FILE} not found — TF-IDF edges disabled.")
+        omit("lexical", unavailable["lexical"])
+        omissions["tfidf"] = unavailable["lexical"]
+
+    unavailable = {space: why for space, why in unavailable.items() if why}
+    if layout_space is None:
+        corpus_config.fail(
+            "no representation space can be drawn — "
+            + "; ".join(f"{space}: {why}" for space, why in unavailable.items())
+            + f" — build one with {paper_identity.INDEX_BUILD_STEPS}")
+    print(f"Layout space: {layout_space} (the first available of "
+          f"{', '.join(LAYOUT_ORDER)})")
 
     # ── Layout ───────────────────────────────────────────────────────────────
     # Below the gate nothing changes: no coordinates are shipped and vis.js
@@ -769,15 +833,15 @@ def main():
     if n_nodes >= LAYOUT_MIN_NODES:
         print(f"Laying the graph out before it ships ({n_nodes} papers is at or "
               f"above [viewer].layout_min_nodes = {LAYOUT_MIN_NODES})…")
-        coords, how = graph_layout.coordinates(CFG, "semantic", embeddings,
+        coords, how = graph_layout.coordinates(CFG, layout_space, layout_array,
                                                paper_ids,
                                                refresh=args.refresh_layout)
-        # One layout for the page, from the semantic space: node positions are
-        # per node, not per mode, so the fine-tuned and lexical modes draw
-        # their own edges over SPECTER2 positions.  Said here and in the page's
-        # own legend rather than left for a reader to infer.
-        print(f"  positions from {how} — the semantic space's layout, which "
-              "every mode's edges are drawn over")
+        # One layout for the page, from the first available space (semantic,
+        # then fine-tuned, then lexical): node positions are per node, not per
+        # mode, so every other mode draws its own edges over those positions.
+        # Said here rather than left for a reader to infer.
+        print(f"  positions from {how} — the {layout_space} space's layout, "
+              "which every mode's edges are drawn over")
         if len(coords) != n_nodes:
             # The array and the index describe different corpora — say so and
             # ship no coordinates rather than put nodes at other papers' places.
@@ -787,6 +851,7 @@ def main():
     else:
         print(f"Layout left to the browser ({n_nodes} papers is below "
               f"[viewer].layout_min_nodes = {LAYOUT_MIN_NODES}).")
+    del layout_array
 
     print("Building graph…")
     net = Network(
@@ -901,11 +966,25 @@ def main():
     # One entry per selectable mode.  Each carries its edges and how to read
     # them, so a ranked kNN pool and a thresholded one can sit side by side.
     pools = {}
-    if "sim" not in omissions:
+    if "semantic" not in unavailable and "sim" not in omissions:
         pools["sim"] = similarity_pool(
             "semantic", sim_edges, label="Similarity threshold",
             color="rgba(180,180,255,0.25)", sim_min=SIM_PRECOMPUTE_MIN,
             sim_top=1.0, steps=SIM_STEPS, default=args.threshold)
+    elif "semantic" in unavailable and sim_edges_ft:
+        # The semantic space is not there to draw, so the similarity mode —
+        # and with it the default mode — draws the fine-tuned space, the next
+        # in LAYOUT_ORDER.  The page's own script is untouched: it opens on
+        # "sim" whenever there is one, and the fine-tuned pool is that.
+        pools["sim"] = similarity_pool(
+            "finetuned", sim_edges_ft, label="Similarity threshold (fine-tuned)",
+            color="rgba(180,180,255,0.25)", sim_min=SIM_PRECOMPUTE_MIN,
+            sim_top=1.0, steps=SIM_STEPS, default=args.threshold)
+        omissions["semantic"] = (f"{unavailable['semantic']} — the Similarity "
+                                 "mode draws the fine-tuned space instead")
+        sim_edges_ft = []
+    elif "semantic" in unavailable:
+        omissions["sim"] = unavailable["semantic"]
     if sim_edges_ft and "sim" in pools:
         # The fine-tuned pool is reached through the similarity mode's
         # Original/Fine-tuned toggle, so it only exists where that mode does.
