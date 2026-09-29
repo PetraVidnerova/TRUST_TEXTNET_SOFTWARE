@@ -559,7 +559,7 @@ def test_adapter_refuses_a_claim_order_the_file_contradicts(tmp_path):
 
 
 def test_artcon_toml_is_a_valid_annotated_configuration():
-    cfg = load_config(Path(__file__).resolve().parent / "artcon.toml")
+    cfg = load_config(REPO_ROOT / "data" / "artcon" / "artcon.toml")
     assert annotation.enabled(cfg)
     assert len(annotation.claims(cfg)) == 5
     assert [s["name"] for s in annotation.source_specs(cfg)] == [

@@ -21,7 +21,7 @@ import pytest
 
 import corpus_config
 
-REPO_ROOT = Path(__file__).resolve().parent
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # A Scopus-shaped export: none of these column names is the Zotero one.
 SOURCE_ROWS = [

@@ -660,26 +660,27 @@ def test_enrichment_stages_import_without_torch(tmp_path):
 
 # ── ARTCON ───────────────────────────────────────────────────────────────────
 
+ARTCON_DIR = REPO_ROOT / "data" / "artcon"
 ARTCON_FILES = ("ArtCon.csv", "ArtCon_openalex.csv", "ArtCon_references.csv")
 # Copied too when present, so the guard proves the new matrix beside them.
 ARTCON_SPACES = ("specter2_embeddings", "specter2finetuned_embeddings",
                  "tfidf_embeddings")
 
 
-@pytest.mark.skipif(not all((REPO_ROOT / n).exists() for n in ARTCON_FILES),
+@pytest.mark.skipif(not all((ARTCON_DIR / n).exists() for n in ARTCON_FILES),
                     reason="ARTCON's untracked data artifacts are not present")
 def test_artcon_papers_sharing_an_id_are_no_longer_all_zero(tmp_path):
     """On a copy: ARTCON's real files are read, never written."""
     import shutil
     # ARTCON is one configured corpus: its file, not a built-in default, says
     # where its artifacts are.
-    shutil.copy(REPO_ROOT / "artcon.toml", tmp_path / "artcon.toml")
+    shutil.copy(ARTCON_DIR / "artcon.toml", tmp_path / "artcon.toml")
     for name in ARTCON_FILES:
-        shutil.copy(REPO_ROOT / name, tmp_path / name)
+        shutil.copy(ARTCON_DIR / name, tmp_path / name)
     for stem in ARTCON_SPACES:
         for name in (f"{stem}.npy", f"{stem}.record.json"):
-            if (REPO_ROOT / name).exists():
-                shutil.copy(REPO_ROOT / name, tmp_path / name)
+            if (ARTCON_DIR / name).exists():
+                shutil.copy(ARTCON_DIR / name, tmp_path / name)
     run("compute_coupling.py", "--config", "artcon.toml", cwd=tmp_path)
 
     rows = read_csv(tmp_path / "ArtCon_openalex.csv")

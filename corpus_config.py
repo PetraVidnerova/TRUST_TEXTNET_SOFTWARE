@@ -710,7 +710,7 @@ def load_config(path: str | os.PathLike | None = None,
         root = Path(cwd) if cwd is not None else Path.cwd()
         raise ConfigError(
             f"no corpus configuration: write {CONFIG_FILENAME} in {root}, pass "
-            f"--config PATH, or set {CONFIG_ENV_VAR} (see corpus.example.toml)")
+            f"--config PATH, or set {CONFIG_ENV_VAR} (see docs/corpus.example.toml)")
 
     try:
         with open(config_path, "rb") as f:

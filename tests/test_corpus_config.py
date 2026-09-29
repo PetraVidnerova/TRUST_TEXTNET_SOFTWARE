@@ -20,6 +20,7 @@ Run with:
 pytest is required (it is in the dev dependency group, installed by `uv sync`).
 """
 import os
+import subprocess
 import textwrap
 from pathlib import Path
 
@@ -28,8 +29,9 @@ import pytest
 import corpus_config
 from corpus_config import ConfigError, load_config
 
-REPO_ROOT = Path(__file__).resolve().parent
-ARTCON_TOML = REPO_ROOT / "artcon.toml"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+ARTCON_DIR = REPO_ROOT / "data" / "artcon"
+ARTCON_TOML = ARTCON_DIR / "artcon.toml"
 
 # ── Frozen snapshot: what ARTCON resolved to before story 9b ─────────────────
 #
@@ -293,8 +295,9 @@ def test_no_config_writes_nothing(workdir):
 
 @pytest.fixture
 def artcon(monkeypatch):
-    """artcon.toml, resolved from the repository root as the pipeline runs it."""
-    monkeypatch.chdir(REPO_ROOT)
+    """artcon.toml, resolved from its own corpus directory, where the pinned
+    artifact names are relative to both the file and the working directory."""
+    monkeypatch.chdir(ARTCON_DIR)
     monkeypatch.delenv(corpus_config.CONFIG_ENV_VAR, raising=False)
     return load_config(ARTCON_TOML, argv=[])
 
@@ -311,6 +314,15 @@ def test_artcon_toml_resolves_every_pre_9b_setting(artcon):
     assert {"name": artcon.name, "slug": artcon.slug,
             "prefix": artcon.prefix} == PRE_9B_ARTCON_IDENTITY
     assert artcon.source_path == "ArtCon_from_zotero.csv"
+
+
+def test_artcon_toml_resolves_under_its_directory_from_the_root(monkeypatch):
+    monkeypatch.chdir(REPO_ROOT)
+    monkeypatch.delenv(corpus_config.CONFIG_ENV_VAR, raising=False)
+    cfg = load_config(ARTCON_TOML, argv=[])
+    for key, pinned in PRE_9B_ARTCON_ARTIFACTS.items():
+        assert cfg.artifact(key) == f"data/artcon/{pinned}", key
+    assert cfg.source_path == "data/artcon/ArtCon_from_zotero.csv"
 
 
 def test_artcon_training_never_writes_over_the_adapter_being_read(artcon):
@@ -501,11 +513,51 @@ def test_integer_space_knobs_are_numbers_too(workdir):
 # ── regenerate_artcon.sh stops at the first failing stage ────────────────────
 
 def test_regenerate_artcon_sh_stops_on_the_first_failure():
-    lines = (REPO_ROOT / "regenerate_artcon.sh").read_text(encoding="utf-8").splitlines()
+    lines = (ARTCON_DIR / "regenerate_artcon.sh").read_text(encoding="utf-8").splitlines()
     assert lines[0] == "#!/usr/bin/env bash"
     code = [line.strip() for line in lines[1:]
             if line.strip() and not line.strip().startswith("#")]
     assert code[0] == "set -euo pipefail", "set -e must precede every stage"
+
+
+def test_regenerate_artcon_sh_runs_from_the_root_against_its_own_config():
+    script = ARTCON_DIR / "regenerate_artcon.sh"
+    code = [line.strip() for line in script.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")]
+    assert code[1] == 'cd "$(dirname "$0")/../.."', "stages must run from the root"
+    assert (script.parent / "../..").resolve() == REPO_ROOT
+    stages = [line for line in code if line.startswith("uv run")]
+    assert stages
+    for line in stages:
+        args = line.split()
+        assert (REPO_ROOT / args[3]).is_file(), line
+        config = args[args.index("--config") + 1]
+        assert (REPO_ROOT / config).resolve() == ARTCON_TOML.resolve(), line
+
+
+def test_annotation_adapter_defaults_to_the_corpus_directory_config():
+    import artcon_annotations
+    assert Path(artcon_annotations.DEFAULT_CONFIG).resolve() == ARTCON_TOML.resolve()
+
+
+def test_regenerate_artcon_sh_runs_every_stage_from_the_root(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "uv.log"
+    stub = bin_dir / "uv"
+    stub.write_text(f'#!/usr/bin/env bash\necho "$PWD|$*" >> {str(log)!r}\n',
+                    encoding="utf-8")
+    stub.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+    result = subprocess.run(["bash", str(ARTCON_DIR / "regenerate_artcon.sh")],
+                            cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert calls
+    for call in calls:
+        cwd, _, args = call.partition("|")
+        assert Path(cwd).resolve() == REPO_ROOT, call
+        assert "--config data/artcon/artcon.toml" in args, call
 
 
 # ── Config names a corpus ────────────────────────────────────────────────────
@@ -816,6 +868,3 @@ def test_explicit_config_flag_beats_the_env_var(workdir, monkeypatch):
     assert load_config(workdir / "from_flag.toml", argv=[]).name == "Chosen"
     assert load_config(argv=[]).name == "Cognition"
 
-
-if __name__ == "__main__":                                       # pragma: no cover
-    raise SystemExit(pytest.main([__file__, "-q"]))

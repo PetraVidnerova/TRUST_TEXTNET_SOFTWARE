@@ -34,7 +34,7 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parent
+REPO_ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE = Path("examples") / "arxiv-bibliometrics"
 CONFIG = EXAMPLE / "corpus.toml"
 OUTPUT = EXAMPLE / "output"
@@ -170,8 +170,8 @@ def test_quickstart_writes_only_under_the_example_output_dir(quickstart):
 # annotation adapter, its rerun script and README.md (whole file — it carries a
 # reference-corpus section).  Tests are not framework code — several exercise
 # the reference configuration on purpose — and are exempt as a class.
-REFERENCE_CORPUS_FILES = {"artcon.toml", "artcon_annotations.py",
-                          "regenerate_artcon.sh", "README.md"}
+REFERENCE_CORPUS_FILES = {"data/artcon/artcon.toml", "artcon_annotations.py",
+                          "data/artcon/regenerate_artcon.sh", "README.md"}
 REFERENCE_CORPUS = re.compile(r"(?i)art" r"con|finned" r"tuned|artificial consciousness")
 
 HOME_PATH = re.compile(r"/(?:home|Users)/[A-Za-z]|[A-Za-z]:\\(?:Users)\\")
@@ -239,7 +239,7 @@ def test_no_tracked_file_carries_a_credential():
 def test_the_reference_corpus_is_named_only_in_its_declared_files():
     assert scan(REFERENCE_CORPUS, skip=lambda name: (
         name in REFERENCE_CORPUS_FILES
-        or re.fullmatch(r"test_\w+\.py", name))) == []
+        or re.fullmatch(r"tests/test_\w+\.py", name))) == []
 
 
 def test_no_tracked_file_is_one_gitignore_excludes():
@@ -248,3 +248,14 @@ def test_no_tracked_file_is_one_gitignore_excludes():
         ["git", "ls-files", "-z", "--cached", "--ignored", "--exclude-standard"],
         cwd=REPO_ROOT, capture_output=True, text=True, check=True)
     assert [name for name in ignored.stdout.split("\0") if name] == []
+
+
+def test_corpus_artifacts_under_data_stay_ignored():
+    tracked_files()  # skips outside a checkout
+    ignored = ["data/x/papers/a.html", "data/x/index.html", "data/x/y_model/w.bin",
+               "data/x/y_model/a.toml", "data/x/foo.json", "data/x/graph.html"]
+    kept = ["data/x/corpus.toml", "data/x/rerun.sh"]
+    result = subprocess.run(["git", "check-ignore", "--no-index", *ignored, *kept],
+                            cwd=REPO_ROOT, capture_output=True, text=True)
+    assert result.returncode in (0, 1), result.stderr
+    assert sorted(result.stdout.split()) == sorted(ignored)

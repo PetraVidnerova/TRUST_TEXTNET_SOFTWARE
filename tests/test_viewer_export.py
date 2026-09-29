@@ -35,7 +35,7 @@ import graph_layout
 import paper_identity
 from corpus_config import ConfigError, load_config
 
-REPO_ROOT = Path(__file__).resolve().parent
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 BASE_CONFIG = """
 [corpus]
@@ -861,9 +861,6 @@ def test_ten_thousand_papers_export_to_a_file_a_browser_can_open(tmp_path):
     for mode in ("kw", "cp"):
         assert "quadratic_max_nodes" in page.notes[mode]
 
-
-if __name__ == "__main__":                                       # pragma: no cover
-    raise SystemExit(pytest.main([__file__, "-q"]))
 
 
 # ── the annotation plugin's overlay and panel section, run for real ──────────

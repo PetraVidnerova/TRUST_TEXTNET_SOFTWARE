@@ -22,7 +22,7 @@ import corpus_config
 import graph_construction as gc
 from corpus_config import ConfigError, load_config
 
-REPO_ROOT = Path(__file__).resolve().parent
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 MINIMAL_CONFIG = """
 [corpus]

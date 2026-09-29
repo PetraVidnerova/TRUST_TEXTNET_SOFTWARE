@@ -28,7 +28,7 @@ import pytest
 import corpus_config
 import paper_identity
 
-REPO_ROOT = Path(__file__).resolve().parent
+REPO_ROOT = Path(__file__).resolve().parent.parent
 ID = paper_identity.ID_COLUMN
 
 # Three groups with no vocabulary in common, so the lexical similarity graph has

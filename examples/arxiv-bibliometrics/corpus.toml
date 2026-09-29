@@ -9,7 +9,7 @@
 # The README's "Quickstart" section runs the offline core path on it — CPU, no
 # network, no credentials — writing everything under `output/` next to this
 # file (gitignored).  Every key not set here takes the default documented in
-# corpus.example.toml.
+# docs/corpus.example.toml.
 
 [corpus]
 name = "Bibliometrics"

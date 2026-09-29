@@ -44,3 +44,10 @@ openalex_api_key.txt
 # Classification files dropped in from outside runs, before a corpus-local
 # adapter converts them to the annotation schema (JSONL, ignored above).
 *_classifications.json
+
+# Local corpora: one directory per corpus under data/, its configuration beside
+# its artifacts.  Only the configurations and rerun scripts are tracked.
+/data/**
+!/data/*/
+!/data/*/*.toml
+!/data/*/*.sh

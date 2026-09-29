@@ -4,11 +4,13 @@
 # — its Zotero export and field mapping, the filenames its artifacts have
 # always had (pinned under [artifacts], since the framework's own names are
 # prefix-namespaced and named after spaces), its year range, and its
-# annotation layer.  Run every stage with it:
+# annotation layer.  It lives in ARTCON's corpus directory, data/artcon/,
+# beside every artifact it names: paths resolve against this file's directory.
+# Run every stage with it from the repository root:
 #
 #     uv run python3 artcon_annotations.py          # convert the LLM files once
-#     uv run python3 export_html.py --config artcon.toml
-#     uv run python3 export_paper_pages.py --config artcon.toml
+#     uv run python3 export_html.py --config data/artcon/artcon.toml
+#     uv run python3 export_paper_pages.py --config data/artcon/artcon.toml
 #
 # A run with no configuration at all is refused.
 

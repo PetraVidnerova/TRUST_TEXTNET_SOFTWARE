@@ -39,7 +39,7 @@ def _import_under_artcon(name: str):
     before there was no fallback corpus.
     """
     previous = os.environ.get(corpus_config.CONFIG_ENV_VAR)
-    os.environ[corpus_config.CONFIG_ENV_VAR] = str(REPO_ROOT / "artcon.toml")
+    os.environ[corpus_config.CONFIG_ENV_VAR] = str(REPO_ROOT / "data" / "artcon" / "artcon.toml")
     try:
         return importlib.import_module(name)
     finally:
@@ -48,6 +48,8 @@ def _import_under_artcon(name: str):
         else:
             os.environ[corpus_config.CONFIG_ENV_VAR] = previous
 
+
+ARTCON_DIR = REPO_ROOT / "data" / "artcon"
 
 rebuild_spaces = _import_under_artcon("rebuild_spaces")
 
@@ -734,7 +736,7 @@ def test_config_rebuild_writes_only_under_that_configs_output_dir(_rebuilt, tmp_
 ARTCON_INPUTS = ("ArtCon_openalex.csv", "ArtCon_references.csv", "ArtCon_coupling.npz")
 
 
-@pytest.mark.skipif(not all((REPO_ROOT / name).exists() for name in ARTCON_INPUTS),
+@pytest.mark.skipif(not all((ARTCON_DIR / name).exists() for name in ARTCON_INPUTS),
                     reason="ARTCON's untracked data artifacts are not present")
 def test_artcon_coupling_from_the_corpus_table_matches_the_matrix_on_disk(
         monkeypatch):
@@ -745,7 +747,7 @@ def test_artcon_coupling_from_the_corpus_table_matches_the_matrix_on_disk(
     import scipy.sparse as sp
     compute_coupling = _import_under_artcon("compute_coupling")
     monkeypatch.delenv(corpus_config.CONFIG_ENV_VAR, raising=False)
-    cfg = load_config(REPO_ROOT / "artcon.toml", cwd=REPO_ROOT, argv=[])
+    cfg = load_config(ARTCON_DIR / "artcon.toml", cwd=REPO_ROOT, argv=[])
     rows, _ = compute_coupling.load_papers(cfg)
     matrix, _ = compute_coupling.coupling_matrix(
         rows, compute_coupling.load_references(cfg), printer=lambda *a: None)

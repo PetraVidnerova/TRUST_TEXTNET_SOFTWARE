@@ -30,19 +30,24 @@ relabelled without warning.  ``positive`` / ``negative`` become
 The output is one documented-schema JSONL file per source, at the path
 ``artcon.toml`` gives that source.  The input files are only ever read.
 
+The LLM files are read from, and the JSONL files written to, ARTCON's corpus
+directory ``data/artcon/`` (paths resolve against the configuration file).
+
 Usage:
-    uv run python3 artcon_annotations.py                  # uses artcon.toml
-    uv run python3 artcon_annotations.py --config artcon.toml
+    uv run python3 artcon_annotations.py         # uses data/artcon/artcon.toml
+    uv run python3 artcon_annotations.py --config data/artcon/artcon.toml
 """
 import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 import annotation
 import corpus_config
 
-DEFAULT_CONFIG = "artcon.toml"
+# Beside this script, so the bare command works from any working directory.
+DEFAULT_CONFIG = str(Path(__file__).resolve().parent / "data" / "artcon" / "artcon.toml")
 
 # source name in artcon.toml → (shape, candidate input files; first present wins)
 INPUTS = {
