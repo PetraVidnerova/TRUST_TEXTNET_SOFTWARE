@@ -29,11 +29,12 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-import alignment
-import corpus_config
-import graph_layout
-import paper_identity
-from corpus_config import ConfigError, load_config
+from launch import command
+from corpus_network import alignment
+from corpus_network import corpus_config
+from corpus_network import graph_layout
+from corpus_network import paper_identity
+from corpus_network.corpus_config import ConfigError, load_config
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -149,10 +150,8 @@ def build_corpus(root: Path, n: int, *, config: str = "", d: int = 12,
 def export(root: Path, *args: str) -> subprocess.CompletedProcess:
     """Run export_html.py in ``root``, as a user would."""
     result = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "export_html.py"),
-         "--config", "corpus.toml", *args],
-        cwd=root, capture_output=True, text=True,
-        env={**os.environ, "PYTHONPATH": str(REPO_ROOT)})
+        [*command("export_html.py"), "--config", "corpus.toml", *args],
+        cwd=root, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     return result
 
@@ -1016,14 +1015,13 @@ def test_keywords_that_are_not_this_corpus_omit_the_mode(tmp_path, damage, probl
 def test_keywords_cannot_be_joined_to_an_index_without_identifiers(tmp_path):
     """No verified index ids: no join, and the reason says so."""
     build_corpus(tmp_path, 4, keywords=True)
-    probe = ("import export_html\n"
+    probe = ("from corpus_network import export_html\n"
              "sets, problem = export_html.keyword_sets("
              "[{'paper_id': 'P00000', 'keywords': 'a'}], ['paper_id', 'keywords'], [])\n"
              "print(sets is None, problem)\n")
     result = subprocess.run(
         [sys.executable, "-c", probe, "--config", "corpus.toml"], cwd=tmp_path,
-        capture_output=True, text=True,
-        env={**os.environ, "PYTHONPATH": str(REPO_ROOT)})
+        capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.startswith("True ")
     assert "no verified paper_id" in result.stdout

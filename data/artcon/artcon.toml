@@ -8,9 +8,9 @@
 # beside every artifact it names: paths resolve against this file's directory.
 # Run every stage with it from the repository root:
 #
-#     uv run python3 artcon_annotations.py          # convert the LLM files once
-#     uv run python3 export_html.py --config data/artcon/artcon.toml
-#     uv run python3 export_paper_pages.py --config data/artcon/artcon.toml
+#     uv run python3 data/artcon/artcon_annotations.py          # convert the LLM files once
+#     uv run python3 -m corpus_network.export_html --config data/artcon/artcon.toml
+#     uv run python3 -m corpus_network.export_paper_pages --config data/artcon/artcon.toml
 #
 # A run with no configuration at all is refused.
 

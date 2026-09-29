@@ -26,8 +26,9 @@ from pathlib import Path
 
 import pytest
 
-import corpus_config
-from corpus_config import ConfigError, load_config
+from launch import load_module
+from corpus_network import corpus_config
+from corpus_network.corpus_config import ConfigError, load_config
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ARTCON_DIR = REPO_ROOT / "data" / "artcon"
@@ -530,13 +531,18 @@ def test_regenerate_artcon_sh_runs_from_the_root_against_its_own_config():
     assert stages
     for line in stages:
         args = line.split()
-        assert (REPO_ROOT / args[3]).is_file(), line
+        if args[3] == "-m":           # a stage: python3 -m corpus_network.<stage>
+            package, _, stage = args[4].partition(".")
+            assert package == "corpus_network", line
+            assert (REPO_ROOT / "src" / package / f"{stage}.py").is_file(), line
+        else:                         # a comparison script: python3 scripts/<name>.py
+            assert (REPO_ROOT / args[3]).is_file(), line
         config = args[args.index("--config") + 1]
         assert (REPO_ROOT / config).resolve() == ARTCON_TOML.resolve(), line
 
 
 def test_annotation_adapter_defaults_to_the_corpus_directory_config():
-    import artcon_annotations
+    artcon_annotations = load_module(ARTCON_DIR / "artcon_annotations.py")
     assert Path(artcon_annotations.DEFAULT_CONFIG).resolve() == ARTCON_TOML.resolve()
 
 

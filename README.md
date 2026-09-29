@@ -31,10 +31,11 @@ Everything is driven by one configuration file per corpus; no Python needs editi
 
 | Path | What it holds |
 |---|---|
-| `*.py` at the root | The pipeline stages, the comparison scripts and the shared modules they import |
+| `src/corpus_network/` | The installable package: the pipeline stages, their tools and the shared modules they import; a stage runs as `uv run python3 -m corpus_network.<stage>` |
+| `scripts/` | The comparison and threshold-sweep scripts, run as `uv run python3 scripts/<name>.py` |
 | `index.html` | The hand-written landing page, copied beside each corpus's `graph.html` |
 | `examples/` | The shipped example corpus: its export, its configuration and (gitignored) its `output/` |
-| `data/` | Local corpora, one directory each with its configuration beside its artifacts; only the configurations and rerun scripts are tracked |
+| `data/` | Local corpora, one directory each with its configuration beside its artifacts; only files directly in a corpus directory named `*.toml` (configurations), `*.sh` (rerun scripts) or `*_annotations.py` (annotation adapters, which import the `corpus_network` package) are tracked |
 | `tests/` | The test suites |
 | `docs/` | Reference documentation, including [`corpus.example.toml`](docs/corpus.example.toml), the full configuration schema |
 
@@ -50,7 +51,8 @@ cd <its directory>
 uv sync
 ```
 
-`uv sync` installs every dependency, CPU and GPU stages alike. Every stage runs on CPU; only
+`uv sync` installs every dependency, CPU and GPU stages alike, and the project itself as the
+`corpus_network` package, so the stages import each other from any working directory. Every stage runs on CPU; only
 fine-tuning wants a GPU.
 
 ---
@@ -64,12 +66,12 @@ GPU, no model download:
 
 ```bash
 export HF_HUB_OFFLINE=1
-uv run python3 csv2csv.py --config examples/arxiv-bibliometrics/corpus.toml
-uv run python3 embed_tfidf.py --config examples/arxiv-bibliometrics/corpus.toml
-uv run python3 cluster_papers.py --config examples/arxiv-bibliometrics/corpus.toml
-uv run python3 topic_model.py --tfidf --config examples/arxiv-bibliometrics/corpus.toml
-uv run python3 export_html.py --config examples/arxiv-bibliometrics/corpus.toml
-uv run python3 export_paper_pages.py --config examples/arxiv-bibliometrics/corpus.toml
+uv run python3 -m corpus_network.csv2csv --config examples/arxiv-bibliometrics/corpus.toml
+uv run python3 -m corpus_network.embed_tfidf --config examples/arxiv-bibliometrics/corpus.toml
+uv run python3 -m corpus_network.cluster_papers --config examples/arxiv-bibliometrics/corpus.toml
+uv run python3 -m corpus_network.topic_model --tfidf --config examples/arxiv-bibliometrics/corpus.toml
+uv run python3 -m corpus_network.export_html --config examples/arxiv-bibliometrics/corpus.toml
+uv run python3 -m corpus_network.export_paper_pages --config examples/arxiv-bibliometrics/corpus.toml
 cp index.html examples/arxiv-bibliometrics/output/
 ```
 
@@ -163,7 +165,7 @@ environment variable, then for `corpus.toml` in the working directory; with none
 refuses to run — there is no built-in corpus. To see what a run would use:
 
 ```bash
-uv run python3 corpus_config.py --config my/corpus.toml
+uv run python3 -m corpus_network.corpus_config --config my/corpus.toml
 ```
 
 `export_html.py` also records the resolved configuration as `corpus.resolved.json` in the output
@@ -361,15 +363,15 @@ repository — `data/` is gitignored except its configurations and the rerun scr
 | File | Role |
 |---|---|
 | `data/artcon/artcon.toml` | ARTCON's configuration: its Zotero export and field mapping, the artifact filenames its data has always had (pinned under `[artifacts]`), its year range, and its annotation layer — five claims and three external classification sources |
-| `artcon_annotations.py` | The corpus-local adapter that converts ARTCON's three LLM classification files (dropped into `data/artcon/`) into the documented annotation schema; it stays at the root beside the modules it imports and defaults to `data/artcon/artcon.toml` |
+| `data/artcon/artcon_annotations.py` | The corpus-local adapter that converts ARTCON's three LLM classification files (dropped into `data/artcon/`) into the documented annotation schema; it sits beside the configuration it defaults to |
 | `data/artcon/regenerate_artcon.sh` | ARTCON's tail-end rerun after a new adapter: re-cluster, rebuild the lexical space, re-topic, regenerate the pages, the graph and the comparison; it runs from the repository root whatever the working directory |
 
 ARTCON runs only with its configuration named explicitly, from the repository root:
 
 ```bash
-uv run python3 artcon_annotations.py                        # once: LLM files → JSONL sources
-uv run python3 export_html.py --config data/artcon/artcon.toml
-uv run python3 export_paper_pages.py --config data/artcon/artcon.toml
+uv run python3 data/artcon/artcon_annotations.py            # once: LLM files → JSONL sources
+uv run python3 -m corpus_network.export_html --config data/artcon/artcon.toml
+uv run python3 -m corpus_network.export_paper_pages --config data/artcon/artcon.toml
 cp index.html data/artcon/                                  # the landing page, beside graph.html
 data/artcon/regenerate_artcon.sh                            # after finetune_specter2.py
 ```
@@ -382,8 +384,8 @@ data/artcon/regenerate_artcon.sh                            # after finetune_spe
 uv run python3 -m pytest
 ```
 
-The suites live in `tests/` (pytest finds them there and imports the pipeline modules from the
-repository root; `pyproject.toml` configures both). pytest is a dev-group dependency (`uv sync`
+The suites live in `tests/` (pytest finds them there; they import the installed `corpus_network` package and the
+comparison scripts from `scripts/`, which `pyproject.toml` puts on pytest's path). pytest is a dev-group dependency (`uv sync`
 installs it). The suites run on synthetic corpora and the example corpus: no network, no GPU and
 no model download. A few tests read ARTCON's data artifacts under `data/artcon/` when they are
 present and skip otherwise. `tests/test_example_corpus.py` runs the

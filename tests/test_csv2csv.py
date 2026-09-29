@@ -19,7 +19,8 @@ from pathlib import Path
 
 import pytest
 
-import corpus_config
+from launch import command
+from corpus_network import corpus_config
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -94,7 +95,7 @@ def corpus(tmp_path):
 
 def run_ingest(cwd: Path) -> subprocess.CompletedProcess:
     result = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "csv2csv.py")],
+        command("csv2csv.py"),
         cwd=cwd, capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stderr
@@ -164,7 +165,7 @@ def test_raw_source_is_used_when_no_backfilled_export_exists(corpus):
 def test_missing_source_refuses_without_writing(corpus):
     (corpus / "scopus_export.csv").unlink()
     result = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "csv2csv.py")],
+        command("csv2csv.py"),
         cwd=corpus, capture_output=True, text=True,
     )
     assert result.returncode == 2

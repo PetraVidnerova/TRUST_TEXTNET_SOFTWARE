@@ -30,9 +30,10 @@ from pathlib import Path
 
 import pytest
 
-import annotation
-import corpus_config
-from corpus_config import ConfigError, load_config
+from launch import command, load_module
+from corpus_network import annotation
+from corpus_network import corpus_config
+from corpus_network.corpus_config import ConfigError, load_config
 from test_identity import (CONFIG, REPO_ROOT, SOURCE_ROWS, build_pipeline, derived,
                            js_const, page_for, run)
 
@@ -317,7 +318,7 @@ def test_off_clustering_all_skips_stance_saying_why(plain):
     # The fixture builds no keywords table, and `all` needs one (a pre-existing
     # limit of `all`, not the plugin's), so the run stops later; what matters
     # here is that stance clustering was skipped up front, and said so.
-    result = subprocess.run([sys.executable, str(REPO_ROOT / "cluster_papers.py")],
+    result = subprocess.run(command("cluster_papers.py"),
                             cwd=plain, capture_output=True, text=True)
     assert "stance clustering skipped: annotation is off" in result.stdout
     assert "Building stance matrix" not in result.stdout
@@ -360,13 +361,13 @@ def claimed(tmp_path_factory):
     mp.chdir(root)
     mp.setattr(sys, "argv", ["classify_theses.py"])
     mp.delenv(corpus_config.CONFIG_ENV_VAR, raising=False)
-    sys.modules.pop("classify_theses", None)
+    sys.modules.pop("corpus_network.classify_theses", None)
     try:
-        module = importlib.import_module("classify_theses")
+        module = importlib.import_module("corpus_network.classify_theses")
         mp.setattr(module, "load_pipeline", lambda model: FakeNLI())
         module.main()
     finally:
-        sys.modules.pop("classify_theses", None)
+        sys.modules.pop("corpus_network.classify_theses", None)
         mp.undo()
     return root
 
@@ -442,12 +443,12 @@ def test_stance_vectors_follow_the_nli_table_by_paper_id(claimed):
     mp.chdir(claimed)
     mp.setattr(sys, "argv", ["cluster_papers.py"])
     mp.delenv(corpus_config.CONFIG_ENV_VAR, raising=False)
-    sys.modules.pop("cluster_papers", None)
+    sys.modules.pop("corpus_network.cluster_papers", None)
     try:
-        module = importlib.import_module("cluster_papers")
+        module = importlib.import_module("corpus_network.cluster_papers")
         mat = module.load_stance(ids)
     finally:
-        sys.modules.pop("cluster_papers", None)
+        sys.modules.pop("corpus_network.cluster_papers", None)
         mp.undo()
     enc = module.STANCE_ENC
     expected = [[enc[table[pid][f"{k}__stance"]] for k in CLAIMED_KEYS] for pid in ids]
@@ -519,7 +520,7 @@ ADAPTER_CLAIMS = """
 
 
 def test_adapter_converts_legacy_shapes(tmp_path):
-    import artcon_annotations
+    artcon_annotations = load_module(REPO_ROOT / "data" / "artcon" / "artcon_annotations.py")
     cfg = cfg_from(tmp_path, ADAPTER_CLAIMS)
     (tmp_path / "claude_classifications.json").write_text(json.dumps([
         {"paper_key": "A", "thesis_id": 2, "classification": "positive",
@@ -549,7 +550,7 @@ def test_adapter_converts_legacy_shapes(tmp_path):
 
 
 def test_adapter_refuses_a_claim_order_the_file_contradicts(tmp_path):
-    import artcon_annotations
+    artcon_annotations = load_module(REPO_ROOT / "data" / "artcon" / "artcon_annotations.py")
     cfg = cfg_from(tmp_path, ADAPTER_CLAIMS)
     (tmp_path / "claude_classifications.json").write_text(json.dumps([
         {"paper_key": "A", "thesis_id": 1, "classification": "positive",

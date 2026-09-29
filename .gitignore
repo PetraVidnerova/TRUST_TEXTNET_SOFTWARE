@@ -46,8 +46,10 @@ openalex_api_key.txt
 *_classifications.json
 
 # Local corpora: one directory per corpus under data/, its configuration beside
-# its artifacts.  Only the configurations and rerun scripts are tracked.
+# its artifacts.  Only the configurations, rerun scripts and annotation adapters
+# are tracked.
 /data/**
 !/data/*/
 !/data/*/*.toml
 !/data/*/*.sh
+!/data/*/*_annotations.py

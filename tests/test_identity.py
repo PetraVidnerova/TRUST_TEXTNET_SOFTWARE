@@ -25,8 +25,9 @@ from pathlib import Path
 
 import pytest
 
-import corpus_config
-import paper_identity
+from launch import command
+from corpus_network import corpus_config
+from corpus_network import paper_identity
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ID = paper_identity.ID_COLUMN
@@ -206,7 +207,7 @@ def make_corpus(root: Path, rows=None, *, config=CONFIG,
 
 
 def run(script: str, *args, cwd: Path, expect: int = 0):
-    result = subprocess.run([sys.executable, str(REPO_ROOT / script), *args],
+    result = subprocess.run([*command(script), *args],
                             cwd=cwd, capture_output=True, text=True)
     assert result.returncode == expect, (
         f"{script} exited {result.returncode}, expected {expect}\n"
@@ -603,7 +604,7 @@ def test_graph_edge_pools_are_the_configured_spaces_edges(ordered):
     empty of lexical edges and every other test green.
     """
     import numpy as np
-    import graph_construction
+    from corpus_network import graph_construction
 
     root = ordered
     # The semantic array here is a copy of the lexical one, so give the
@@ -783,6 +784,15 @@ def test_legacy_tables_get_identifiers_without_touching_any_array(ordered):
     assert [row[ID] for row in clusters] == [r["Key"] for r in SOURCE_ROWS]
     assert ID in read_csv(derived(ordered, "Mini.csv"))[0]
     assert digests(ordered) == before, "an embedding array was modified"
+
+
+def test_migration_names_a_runnable_command_for_what_it_leaves_stale(ordered):
+    make_legacy(ordered)
+    derived(ordered, "graph.html").write_text("<html></html>", encoding="utf-8")
+    result = run("migrate_identity.py", cwd=ordered)
+    assert "Left stale on purpose" in result.stdout
+    assert "uv run python3 -m corpus_network.export_html" in result.stdout
+    assert "uv run python3 export_html.py" not in result.stdout
 
 
 def test_migration_is_idempotent(ordered):

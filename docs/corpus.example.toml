@@ -6,7 +6,7 @@
 # Everything below except `[source].path` and `[source.fields]` is optional —
 # the values shown are the built-in defaults, which are corpus-neutral.  With
 # no configuration at all (no --config, no CORPUS_CONFIG, no corpus.toml) the
-# pipeline refuses to run.  `uv run python3 corpus_config.py` prints what the
+# pipeline refuses to run.  `uv run python3 -m corpus_network.corpus_config` prints what the
 # pipeline would actually use.
 #
 # This file is safe to commit: it never contains a credential, only where to

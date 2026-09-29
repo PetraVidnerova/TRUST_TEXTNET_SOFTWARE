@@ -31,8 +31,8 @@ from pathlib import Path
 
 import pytest
 
-import analysis_record
-import paper_identity
+from corpus_network import analysis_record
+from corpus_network import paper_identity
 from test_identity import (CONNECTED_CONFIG, connected_rows, derived, make_corpus,
                            page_for, read_csv, run, write_csv)
 

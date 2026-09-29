@@ -23,9 +23,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import alignment
-import corpus_config
-from corpus_config import ConfigError, load_config
+from launch import script_path
+from corpus_network import alignment
+from corpus_network import corpus_config
+from corpus_network.corpus_config import ConfigError, load_config
 from test_identity import (CONFIG, REPO_ROOT, SOURCE_ROWS, derived, make_corpus,
                            read_csv, run, write_csv)
 
@@ -41,7 +42,7 @@ def _import_under_artcon(name: str):
     previous = os.environ.get(corpus_config.CONFIG_ENV_VAR)
     os.environ[corpus_config.CONFIG_ENV_VAR] = str(REPO_ROOT / "data" / "artcon" / "artcon.toml")
     try:
-        return importlib.import_module(name)
+        return importlib.import_module(f"corpus_network.{name}")
     finally:
         if previous is None:
             os.environ.pop(corpus_config.CONFIG_ENV_VAR, None)
@@ -178,8 +179,8 @@ def test_rebuild_ran_the_writers_then_the_guard(rebuilt):
     out = (rebuilt / "rebuild.out").read_text(encoding="utf-8")
     assert out.index("embed_tfidf.py") < out.index("compute_coupling.py") \
         < out.index("Alignment guard passed")
-    assert "uv run python3 cluster_papers.py --method louvain_tfidf" in out
-    assert "topic_model.py --tfidf" in out
+    assert "uv run python3 -m corpus_network.cluster_papers --method louvain_tfidf" in out
+    assert "-m corpus_network.topic_model --tfidf" in out
     assert "embed_specter2.py" not in out
 
 
@@ -215,7 +216,7 @@ def load_script(name: str, root: Path, monkeypatch, *argv):
     monkeypatch.delenv(corpus_config.CONFIG_ENV_VAR, raising=False)
     monkeypatch.setattr(sys, "argv", [name, *argv])
     spec = importlib.util.spec_from_file_location(
-        f"_under_test_{Path(name).stem}_{uuid.uuid4().hex}", REPO_ROOT / name)
+        f"_under_test_{Path(name).stem}_{uuid.uuid4().hex}", script_path(name))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -670,7 +671,9 @@ def test_rebuild_without_cuda_warns_and_runs_the_semantic_stage(
     ran = []
 
     def fake_run(command, **kwargs):
-        ran.append(Path(command[1]).name + "".join(f" {a}" for a in command[2:]))
+        assert command[1] == "-m", command         # python3 -m corpus_network.<stage>
+        stage = command[2].removeprefix("corpus_network.") + ".py"
+        ran.append(stage + "".join(f" {a}" for a in command[3:]))
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(module.subprocess, "run", fake_run)
@@ -728,7 +731,7 @@ def test_config_rebuild_writes_only_under_that_configs_output_dir(_rebuilt, tmp_
                  "Mini_coupling.npz", "Mini_coupling.record.json"):
         assert derived(there, name).exists(), name
     assert "Alignment guard passed: 2 artifact(s) aligned." in result.stdout
-    assert f"topic_model.py --tfidf --config {config}" in result.stdout
+    assert f"-m corpus_network.topic_model --tfidf --config {config}" in result.stdout
 
 
 # ── ARTCON's own coupling matrix ─────────────────────────────────────────────

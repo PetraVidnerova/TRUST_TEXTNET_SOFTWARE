@@ -18,9 +18,10 @@ import numpy as np
 import pytest
 from sklearn.metrics.pairwise import cosine_similarity
 
-import corpus_config
-import graph_construction as gc
-from corpus_config import ConfigError, load_config
+from launch import command
+from corpus_network import corpus_config
+from corpus_network import graph_construction as gc
+from corpus_network.corpus_config import ConfigError, load_config
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -382,9 +383,9 @@ def test_a_refused_configuration_exits_two(tmp_path, body):
     write_config(tmp_path, body)
     (tmp_path / "synthetic.csv").write_text("Key\n", encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "corpus_config.py")],
+        command("corpus_config.py"),
         cwd=tmp_path, capture_output=True, text=True,
-        env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(REPO_ROOT)})
+        env={"PATH": "/usr/bin:/bin"})
     assert result.returncode == 2, result.stdout + result.stderr
     assert "configuration error" in result.stderr
 

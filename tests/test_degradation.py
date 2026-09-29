@@ -38,7 +38,8 @@ from pathlib import Path
 
 import pytest
 
-import paper_identity
+from launch import command
+from corpus_network import paper_identity
 from test_analysis import CONFIG
 from test_identity import (REPO_ROOT, connected_rows, copy_lexical_as_semantic,
                            derived, make_corpus, read_csv, write_csv)
@@ -53,7 +54,7 @@ SEMANTIC_OFF = "\n[spaces.semantic]\nenabled = false\n"
 
 
 def run(script: str, *args, cwd: Path, expect: int = 0):
-    result = subprocess.run([sys.executable, str(REPO_ROOT / script), *args],
+    result = subprocess.run([*command(script), *args],
                             cwd=cwd, capture_output=True, text=True,
                             env=OFFLINE_ENV)
     assert result.returncode == expect, (
@@ -176,7 +177,7 @@ def test_offline_lexical_only_core_path_completes_stating_every_skip(lexical):
 
 
 def test_the_index_authority_falls_back_to_the_lexical_index(lexical):
-    import corpus_config
+    from corpus_network import corpus_config
     configure(lexical, SEMANTIC_OFF)
     cfg = corpus_config.load_config(lexical / "corpus.toml")
     assert paper_identity.index_authority(cfg) == (
@@ -203,10 +204,10 @@ def import_embedder(root: Path, monkeypatch, *args: str):
     monkeypatch.chdir(root)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setattr(sys, "argv", ["embed_specter2.py", *args])
-    monkeypatch.delitem(sys.modules, "embed_specter2", raising=False)
-    embed = importlib.import_module("embed_specter2")
+    monkeypatch.delitem(sys.modules, "corpus_network.embed_specter2", raising=False)
+    embed = importlib.import_module("corpus_network.embed_specter2")
     # Imported under this test's cwd and argv: never let it outlive the test.
-    monkeypatch.setitem(sys.modules, "embed_specter2", embed)
+    monkeypatch.setitem(sys.modules, "corpus_network.embed_specter2", embed)
     return embed
 
 
@@ -275,9 +276,9 @@ def test_a_keyphrase_model_that_cannot_be_loaded_is_refused(
     monkeypatch.chdir(ingested)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setattr(sys, "argv", ["extract_keywords.py"])
-    monkeypatch.delitem(sys.modules, "extract_keywords", raising=False)
-    kw = importlib.import_module("extract_keywords")
-    monkeypatch.setitem(sys.modules, "extract_keywords", kw)
+    monkeypatch.delitem(sys.modules, "corpus_network.extract_keywords", raising=False)
+    kw = importlib.import_module("corpus_network.extract_keywords")
+    monkeypatch.setitem(sys.modules, "corpus_network.extract_keywords", kw)
 
     def not_cached(*args, **kwargs):
         raise OSError("couldn't find them in the cached files")

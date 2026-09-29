@@ -34,14 +34,16 @@ from pathlib import Path
 
 import pytest
 
+from launch import command
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE = Path("examples") / "arxiv-bibliometrics"
 CONFIG = EXAMPLE / "corpus.toml"
 OUTPUT = EXAMPLE / "output"
 PREFIX = "Bibliometrics"
 
-# The README quickstart, command for command; the test below holds the README
-# to it.
+# The README quickstart, stage for stage (each run as
+# `python3 -m corpus_network.<stage>`); the test below holds the README to it.
 QUICKSTART = [
     ("csv2csv.py",),
     ("embed_tfidf.py",),
@@ -98,7 +100,8 @@ def test_the_readme_quickstart_is_the_one_tested():
     commands = readme_quickstart()
     assert commands[0] == "export HF_HUB_OFFLINE=1"
     assert commands[1:] == [
-        " ".join(["uv run python3", script, *args, "--config", CONFIG.as_posix()])
+        " ".join(["uv run python3 -m", f"corpus_network.{Path(script).stem}", *args,
+                  "--config", CONFIG.as_posix()])
         for script, *args in QUICKSTART] + [COPY_STEP]
 
 
@@ -113,7 +116,7 @@ def quickstart(tmp_path_factory):
     outputs = {}
     for script, *args in QUICKSTART:
         result = subprocess.run(
-            [sys.executable, str(REPO_ROOT / script), *args,
+            [*command(script), *args,
              "--config", str(CONFIG)],
             cwd=root, capture_output=True, text=True, env=OFFLINE_ENV)
         assert result.returncode == 0, (
@@ -170,7 +173,7 @@ def test_quickstart_writes_only_under_the_example_output_dir(quickstart):
 # annotation adapter, its rerun script and README.md (whole file — it carries a
 # reference-corpus section).  Tests are not framework code — several exercise
 # the reference configuration on purpose — and are exempt as a class.
-REFERENCE_CORPUS_FILES = {"data/artcon/artcon.toml", "artcon_annotations.py",
+REFERENCE_CORPUS_FILES = {"data/artcon/artcon.toml", "data/artcon/artcon_annotations.py",
                           "data/artcon/regenerate_artcon.sh", "README.md"}
 REFERENCE_CORPUS = re.compile(r"(?i)art" r"con|finned" r"tuned|artificial consciousness")
 
@@ -242,6 +245,25 @@ def test_the_reference_corpus_is_named_only_in_its_declared_files():
         or re.fullmatch(r"tests/test_\w+\.py", name))) == []
 
 
+# A documented command: a stage run from the package, or a file run by its path.
+COMMAND = re.compile(r"uv run python3 (?:-m corpus_network\.(\w+)|([\w/.-]+\.py))")
+
+
+def test_every_documented_command_names_a_file_that_exists():
+    found, missing = 0, []
+    for path in tracked_files():
+        if (path.suffix not in {".py", ".md", ".toml", ".sh"}
+                or path.relative_to(REPO_ROOT).parts[0] == "tests"):
+            continue            # tests assert on commands, including stale ones
+        for stage, script in COMMAND.findall(path.read_text(encoding="utf-8")):
+            found += 1
+            target = (REPO_ROOT / "src" / "corpus_network" / f"{stage}.py" if stage
+                      else REPO_ROOT / script)
+            if not target.is_file():
+                missing.append(f"{path.relative_to(REPO_ROOT)}: {stage or script}")
+    assert found and missing == []
+
+
 def test_no_tracked_file_is_one_gitignore_excludes():
     tracked_files()  # skips outside a checkout
     ignored = subprocess.run(
@@ -253,8 +275,9 @@ def test_no_tracked_file_is_one_gitignore_excludes():
 def test_corpus_artifacts_under_data_stay_ignored():
     tracked_files()  # skips outside a checkout
     ignored = ["data/x/papers/a.html", "data/x/index.html", "data/x/y_model/w.bin",
-               "data/x/y_model/a.toml", "data/x/foo.json", "data/x/graph.html"]
-    kept = ["data/x/corpus.toml", "data/x/rerun.sh"]
+               "data/x/y_model/a.toml", "data/x/foo.json", "data/x/graph.html",
+               "data/x/helper.py", "data/x/sub/x_annotations.py"]
+    kept = ["data/x/corpus.toml", "data/x/rerun.sh", "data/x/x_annotations.py"]
     result = subprocess.run(["git", "check-ignore", "--no-index", *ignored, *kept],
                             cwd=REPO_ROOT, capture_output=True, text=True)
     assert result.returncode in (0, 1), result.stderr

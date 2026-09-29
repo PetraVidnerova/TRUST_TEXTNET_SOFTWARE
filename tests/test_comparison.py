@@ -45,13 +45,13 @@ import pandas as pd
 import pytest
 import scipy.sparse as sp
 
-import alignment
+from corpus_network import alignment
 import comparison
 import compare_fixed_density
 import compare_knn
 import compare_three_graphs
-import corpus_config
-import paper_identity
+from corpus_network import corpus_config
+from corpus_network import paper_identity
 import threshold_sweep
 from test_analysis import CONFIG, _built, snapshot   # noqa: F401 — fixture
 from test_identity import derived, read_csv, run

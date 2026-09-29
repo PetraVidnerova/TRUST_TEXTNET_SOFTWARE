@@ -26,8 +26,8 @@ import networkx as nx
 import numpy as np
 import pytest
 
-import graph_construction
-import paper_identity
+from corpus_network import graph_construction
+from corpus_network import paper_identity
 from test_analysis import _built, configure, snapshot   # noqa: F401 — fixture
 from test_identity import derived, read_csv, run, write_csv
 

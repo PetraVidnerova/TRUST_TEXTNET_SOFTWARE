@@ -21,8 +21,8 @@ import pytest
 import requests
 import scipy.sparse as sp
 
-import alignment
-import openalex_client
+from corpus_network import alignment
+from corpus_network import openalex_client
 from test_alignment import load_script, set_config
 from test_identity import (CONFIG, REPO_ROOT, derived, make_corpus, read_csv,
                            run, write_csv)
@@ -652,8 +652,8 @@ def test_enrichment_stages_import_without_torch(tmp_path):
     code = ("import sys\n"
             "for name in ('torch', 'transformers', 'adapters'):\n"
             "    sys.modules[name] = None\n"
-            f"sys.path.insert(0, {str(REPO_ROOT)!r})\n"
-            "import find_openalex_ids, fetch_references, compute_coupling\n")
+            "from corpus_network import find_openalex_ids, fetch_references, "
+            "compute_coupling\n")
     set_config(tmp_path, CONFIG)      # the scripts resolve a configuration at import
     subprocess.run([sys.executable, "-c", code], cwd=tmp_path, check=True)
 
