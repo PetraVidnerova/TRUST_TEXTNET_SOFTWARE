@@ -12,7 +12,7 @@ GENERAL INFORMATION
 
 - Software title: Corpus Network 
 
-- Software DOI: TODO-DOI
+- Software DOI: 10.5281/zenodo.25244138
 
 - Authors:
 
@@ -81,7 +81,7 @@ LEGAL AND ETHICAL ASPECTS
 CITATION OF THIS SOFTWARE
 ----------------------
 
-Vidnerová, et al. (2026). Corpus Network. Zenodo. TODO-DOI 
+Vidnerová, et al. (2026). Corpus Network. Zenodo. https://doi.org/10.5281/zenodo.25244138
 
 
 
