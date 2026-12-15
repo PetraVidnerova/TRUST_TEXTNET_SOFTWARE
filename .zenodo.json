@@ -30,7 +30,7 @@
     }
     ],
   "access_right": "open",
-  "license": "mit",
+  "license": "CC-BY-4.0",
   "communities": [
     {"identifier": "icscas"},
     {"identifier": "opjaktrust"}
