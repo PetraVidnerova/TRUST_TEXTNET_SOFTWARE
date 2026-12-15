@@ -1,4 +1,93 @@
-# Corpus Network
+# Corpus Network  
+
+This README file was generated on 2026-12-16 by Petra Vidnerová, petra@cs.cas.cz
+
+Last updated: 2026-12-16.
+
+Version: 1.0
+
+----------------------
+GENERAL INFORMATION
+----------------------
+
+- Software title: Corpus Network 
+
+- Software DOI: TODO-DOI
+
+- Authors:
+
+|                 | ORCID                                 | Affiliation                                                  | 
+| --------------- | ------------------------------------- | ------------------------------------------------------------ |
+| Petra Vidnerová | https://orcid.org/0000-0003-3879-3459 | Institute of Computer Science, The Czech Academy of Sciences |
+| Roman Neruda    | https://orcid.org/0000-0003-2364-5357 | Institute of Computer Science, The Czech Academy of Sciences |
+| Jiří Šejnoha    | https://orcid.org/0000-0002-7504-7677 | Institute of Computer Science, The Czech Academy of Sciences |
+| Jakub Mihálik   | https://orcid.org/0000-0002-1831-9023 | Institute of Philosophy, The Czech Academy of Sciences |
+| Tomáš Marvan    | https://orcid.org/0000-0002-8487-5394 | Institute of Philosophy, The Czech Academy of Sciences |
+
+
+- Main author's affiliation: Institute of Computer Science of the Czech Academy of Sciences
+  - ROR: https://ror.org/0496n6574 
+
+- Description:  Network text analysis for a collection of scholarly papers. Given a bibliographic export
+(Zotero, Scopus, Web of Science, Dimensions — any table with a title, an abstract and a stable
+key per paper) it builds a browsable similarity graph of the collection: papers are nodes,
+edges link papers by the similarity of their abstracts, by shared keyphrases or by shared
+references, and nodes are coloured by year, cluster or topic. The result is a set of static HTML
+files that open from the filesystem with no server.
+
+
+- Funding sources: This work has been funded by a grant from the Programme Johannes Amos Comenius under the Ministry of Education, Youth and Sports of the Czech Republic, CZ.02.01.01/00/23_025/0008711.
+
+<center>
+<img width="70%"  alt="image"  src="https://github.com/user-attachments/assets/9ca3112a-8e83-44db-8cd3-8e21d70c916c" />
+</center>
+
+- Language: English
+  
+- Key words: network text analysis, embeddings, scientific papers
+
+- Field of study (FORD): 1.2 Computer and information sciences 
+
+----------------------
+REPOSITORY STRUCTURE
+----------------------
+
+| Path | What it holds |
+|---|---|
+| `src/corpus_network/` | The installable package: the pipeline stages, their tools and the shared modules they import; a stage runs as `uv run python3 -m corpus_network.<stage>` |
+| `scripts/` | The comparison and threshold-sweep scripts, run as `uv run python3 scripts/<name>.py` |
+| `index.html` | The hand-written landing page, copied beside each corpus's `graph.html` |
+| `examples/` | The shipped example corpus: its export, its configuration and (gitignored) its `output/` |
+| `data/` | Local corpora, one directory each with its configuration beside its artifacts; only files directly in a corpus directory named `*.toml` (configurations), `*.sh` (rerun scripts) or `*_annotations.py` (annotation adapters, which import the `corpus_network` package) are tracked |
+| `tests/` | The test suites |
+| `docs/` | Reference documentation, including [`corpus.example.toml`](docs/corpus.example.toml), the full configuration schema |
+
+
+----------------------
+LEGAL AND ETHICAL ASPECTS
+----------------------
+
+- License: MIT
+  
+- Conditions of use: https://opensource.org/license/mit
+
+- Copyrights/restrictions: none
+
+- Ethical aspects: none
+
+  
+
+----------------------
+CITATION OF THIS SOFTWARE
+----------------------
+
+Vidnerová, et al. (2026). Corpus Network. Zenodo. TODO-DOI 
+
+
+
+<hr> <hr>
+
+# About Corpus Network
 
 Network text analysis for a collection of scholarly papers. Point it at a bibliographic export
 (Zotero, Scopus, Web of Science, Dimensions — any table with a title, an abstract and a stable
@@ -27,19 +116,6 @@ Everything is driven by one configuration file per corpus; no Python needs editi
 
 ---
 
-## Repository layout
-
-| Path | What it holds |
-|---|---|
-| `src/corpus_network/` | The installable package: the pipeline stages, their tools and the shared modules they import; a stage runs as `uv run python3 -m corpus_network.<stage>` |
-| `scripts/` | The comparison and threshold-sweep scripts, run as `uv run python3 scripts/<name>.py` |
-| `index.html` | The hand-written landing page, copied beside each corpus's `graph.html` |
-| `examples/` | The shipped example corpus: its export, its configuration and (gitignored) its `output/` |
-| `data/` | Local corpora, one directory each with its configuration beside its artifacts; only files directly in a corpus directory named `*.toml` (configurations), `*.sh` (rerun scripts) or `*_annotations.py` (annotation adapters, which import the `corpus_network` package) are tracked |
-| `tests/` | The test suites |
-| `docs/` | Reference documentation, including [`corpus.example.toml`](docs/corpus.example.toml), the full configuration schema |
-
----
 
 ## Install
 
