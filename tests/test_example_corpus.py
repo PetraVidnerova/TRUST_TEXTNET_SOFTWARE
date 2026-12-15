@@ -170,11 +170,16 @@ def test_quickstart_writes_only_under_the_example_output_dir(quickstart):
 # ── Release hygiene ──────────────────────────────────────────────────────────
 
 # The files that may name the reference corpus: its configuration, its
-# annotation adapter, its rerun script and README.md (whole file — it carries a
-# reference-corpus section).  Tests are not framework code — several exercise
-# the reference configuration on purpose — and are exempt as a class.
+# annotation adapter, its rerun script, its LLM classification files,
+# .gitignore (which un-ignores those files by name) and README.md (whole file —
+# it carries a reference-corpus section).  Tests are not
+# framework code — several exercise the reference configuration on purpose —
+# and are exempt as a class.
 REFERENCE_CORPUS_FILES = {"data/artcon/artcon.toml", "data/artcon/artcon_annotations.py",
-                          "data/artcon/regenerate_artcon.sh", "README.md"}
+                          "data/artcon/regenerate_artcon.sh",
+                          "data/artcon/claude_classifications.json",
+                          "data/artcon/gemini_classifications.json",
+                          "data/artcon/claude_results.jsonl", ".gitignore", "README.md"}
 REFERENCE_CORPUS = re.compile(r"(?i)art" r"con|finned" r"tuned|artificial consciousness")
 
 HOME_PATH = re.compile(r"/(?:home|Users)/[A-Za-z]|[A-Za-z]:\\(?:Users)\\")
@@ -229,8 +234,14 @@ def placeholder_address(match: re.Match) -> bool:
                for d in PLACEHOLDER_DOMAINS)
 
 
+# README.md carries the authors' contact address on purpose; code, configs,
+# scripts and every other tracked file must not carry a real one.
+EMAIL_ALLOWED_FILES = {"README.md"}
+
+
 def test_no_tracked_file_carries_a_real_email_address():
-    assert scan(EMAIL, allow=placeholder_address) == []
+    assert scan(EMAIL, skip=lambda name: name in EMAIL_ALLOWED_FILES,
+                allow=placeholder_address) == []
 
 
 def test_no_tracked_file_carries_a_credential():

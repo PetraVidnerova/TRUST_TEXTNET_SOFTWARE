@@ -434,12 +434,17 @@ ARTCON still runs on it as one configured corpus among others. It is the framewo
 reference: its configuration reproduces the original analyses. Its corpus directory is
 `data/artcon/`, laid out like the example corpus: the configuration sits beside every artifact
 it resolves (paths resolve against the configuration file's directory). Its data is not in the
-repository — `data/` is gitignored except its configurations and the rerun script. The tracked files are:
+repository — `data/` is gitignored except its configurations, the rerun script and the LLM
+classifications the annotation layer is built from (the papers' export and every derived artifact
+are not). The tracked files are:
 
 | File | Role |
 |---|---|
 | `data/artcon/artcon.toml` | ARTCON's configuration: its Zotero export and field mapping, the artifact filenames its data has always had (pinned under `[artifacts]`), its year range, and its annotation layer — five claims and three external classification sources |
-| `data/artcon/artcon_annotations.py` | The corpus-local adapter that converts ARTCON's three LLM classification files (dropped into `data/artcon/`) into the documented annotation schema; it sits beside the configuration it defaults to |
+| `data/artcon/artcon_annotations.py` | The corpus-local adapter that converts ARTCON's three LLM classification files (below) into the documented annotation schema; it sits beside the configuration it defaults to |
+| `data/artcon/claude_classifications.json` | The Claude (Opus) run's classifications: one record per paper and claim (`paper_key`, `thesis_id`, `classification`, `reason`) — the `claude` source |
+| `data/artcon/gemini_classifications.json` | The Gemini run's classifications, in the same shape — the `gemini` source |
+| `data/artcon/claude_results.jsonl` | The Fable run's classifications, one line per paper with every claim's `output` and `justification` — the `fable` source, despite its name (the adapter reads it when no `fable_results.jsonl` is present) |
 | `data/artcon/regenerate_artcon.sh` | ARTCON's tail-end rerun after a new adapter: re-cluster, rebuild the lexical space, re-topic, regenerate the pages, the graph and the comparison; it runs from the repository root whatever the working directory |
 
 ARTCON runs only with its configuration named explicitly, from the repository root:

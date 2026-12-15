@@ -53,3 +53,10 @@ openalex_api_key.txt
 !/data/*/*.toml
 !/data/*/*.sh
 !/data/*/*_annotations.py
+
+# The reference corpus's LLM classifications are source, not output: the
+# original files the classification runs produced (the adapter's inputs).  The
+# JSONL it writes from them stays derived and ignored.
+!/data/artcon/claude_classifications.json
+!/data/artcon/gemini_classifications.json
+!/data/artcon/claude_results.jsonl
