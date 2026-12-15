@@ -1,0 +1,42 @@
+{
+  "title": "Corpus Network",
+  "description": "Network text analysis for a collection of scholarly papers. Given a bibliographic export (Zotero, Scopus, Web of Science, Dimensions — any table with a title, an abstract and a stable key per paper) it builds a browsable similarity graph of the collection: papers are nodes, edges link papers by the similarity of their abstracts, by shared keyphrases or by shared references, and nodes are coloured by year, cluster or topic.",
+  "upload_type": "software",
+  "creators": [
+    {
+      "name": "Vidnerová, Petra",
+      "affiliation": "Czech Academy of Sciences: Institute of Computer Science",
+      "orcid": "0000-0003-3879-3459"
+    },
+    {
+      "name": "Šejnoha, Jiří",
+      "affiliation": "Czech Academy of Sciences: Institute of Computer Science",
+      "orcid": "0000-0002-1024-7694"
+    },
+    {
+      "name": "Neruda, Roman",
+      "affiliation": "Czech Academy of Sciences: Institute of Computer Science",
+      "orcid": "0000-0003-2364-5357"
+    },
+    {
+      "name": "Mihálik, Jakub",
+      "affiliation": "Czech Academy of Sciences: Institute of Philosophy",
+      "orcid": "0000-0002-1831-9023"
+    },
+    {
+      "name": "Marvan, Tomáš",
+      "affiliation": "Czech Academy of Sciences: Institute of Philosophy",
+      "orcid": "0000-0002-8487-5394"
+    },
+    ],
+  "access_right": "open",
+  "license": "mit",
+  "communities": [
+    {"identifier": "icscas"},
+    {"identifier": "opjaktrust"}
+  ],
+  "keywords": [
+    "network text analysis",
+    "embeddings",
+    "scientific papers"
+  ]
