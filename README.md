@@ -1,8 +1,8 @@
 # Corpus Network  
 
-This README file was generated on 2026-12-16 by Petra Vidnerová, petra@cs.cas.cz
+This README file was generated on 2026-12-15 by Petra Vidnerová, petra@cs.cas.cz
 
-Last updated: 2026-12-16.
+Last updated: 2026-12-15.
 
 Version: 1.0
 
@@ -67,9 +67,9 @@ REPOSITORY STRUCTURE
 LEGAL AND ETHICAL ASPECTS
 ----------------------
 
-- License: MIT
+- License: CC-BY-4.0
   
-- Conditions of use: https://opensource.org/license/mit
+- Conditions of use: https://creativecommons.org/licenses/by/4.0/
 
 - Copyrights/restrictions: none
 
@@ -110,9 +110,6 @@ What it combines:
   classifications produced elsewhere.
 
 Everything is driven by one configuration file per corpus; no Python needs editing.
-
-> **Licence: not yet decided.** The repository carries no licence, and publication waits on that
-> decision. Until then, no rights to use, copy or redistribute the code are granted.
 
 ---
 
