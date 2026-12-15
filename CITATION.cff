@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+authors:
+- family-names: "Vidnerová"
+  given-names: "Petra"
+  orcid: "https://orcid.org/0000-0003-3879-3459"
+- family-names: "Šejnoha"
+  given-names: "Jiří"
+  orcid: "https://orcid.org/0000-0002-1024-7694"
+- family-names: "Neruda"
+  given-names: "Roman"
+  orcid: "https://orcid.org/0000-0003-2364-5357"
+- family-names: "Mihálik"
+  given-names: "Jakub"
+  orcid: "https://orcid.org/0000-0002-1831-9023"
+- family-names: "Tomáš"
+  given-names: "Marvan"
+  orcid: "https://orcid.org/0000-0002-8487-5394"
+
+title: "Corpus Network"
+version: 1.0.0
+doi: XXX
+date-released: 2026-12-15
+url: "https://github.com/PetraVidnerova/TRUST_TEXTNET_SOFTWARE"
