@@ -13,8 +13,8 @@ authors:
 - family-names: "Mihálik"
   given-names: "Jakub"
   orcid: "https://orcid.org/0000-0002-1831-9023"
-- family-names: "Tomáš"
-  given-names: "Marvan"
+- family-names: "Marvan"
+  given-names: "Tomáš"
   orcid: "https://orcid.org/0000-0002-8487-5394"
 
 title: "Corpus Network"
